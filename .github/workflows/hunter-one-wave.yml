@@ -1,7 +1,7 @@
 name: Hunter one-wave benchmark
 run-name: "One Hunter wave · 16 baseline + 4 half-cutoff · five hours each"
 
-# Branch-triggered launch explicitly requested on Dec 8; main stays manual-only.
+# Branch-triggered launch explicitly requested on Dec 10; main stays manual-only.
 on:
   push:
     branches:
