@@ -1,4 +1,4 @@
-"""Shared-start admission and exact coverage check for the opt-in 20-shard benchmark."""
+"""Shared-start admission and exact coverage check for the opt-in 19-shard benchmark."""
 import argparse
 from collections import Counter
 from datetime import datetime
@@ -27,7 +27,7 @@ def start(starts_at, *, clock=time.time, sleep=time.sleep):
 
 
 def coverage(reports, run_id, starts_at):
-    expected = {(str(r["shard"]), r["arm"], r["variant"]) for r in matrix(20)["include"]}
+    expected = {(str(r["shard"]), r["arm"], r["variant"]) for r in matrix(19)["include"]}
     seen = Counter()
     terminal = set()
     actual_starts = {}
@@ -49,7 +49,7 @@ def coverage(reports, run_id, starts_at):
                 pass
         if (m.get("outcome") == "completed"
                 and m.get("stop_reason") == "configured hunt deadline"
-                and m.get("hunt_seconds_requested") == 18_000):
+                and m.get("hunt_seconds_requested") == (16_464 if os.getenv("HUNTER_CONTINUE") else 18_000)):
             terminal.add(identity)
     on_time = {r for r, t in actual_starts.items()
                if starts_at <= t <= starts_at + MAX_NATIVE_START_SKEW_SECONDS}

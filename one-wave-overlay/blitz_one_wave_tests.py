@@ -1,3 +1,4 @@
+import os
 import collections
 from datetime import datetime, timezone
 import json
@@ -16,12 +17,12 @@ class OneWaveTests(unittest.TestCase):
     def test_exact_mix_and_original_default(self):
         old = blitz_plan.matrix()
         self.assertEqual(old, blitz_plan.matrix(100))
-        small = blitz_plan.matrix(20)
-        self.assertEqual(small["include"], old["include"][:20])
+        small = blitz_plan.matrix(19)
+        self.assertEqual(small["include"], old["include"][:19])
         self.assertEqual(collections.Counter(r["arm"] for r in small["include"]),
-                         {"6007.2310": 8, "8009.2310": 8, "6007.210": 4})
+                         {"6007.2310": 8, "8009.2310": 7, "6007.210": 4})
         self.assertEqual(collections.Counter(r["variant"] for r in small["include"]),
-                         {"baseline": 16, "half-cutoff": 4})
+                         {"baseline": 15, "half-cutoff": 4})
         with self.assertRaises(ValueError):
             blitz_plan.matrix(21)
 
@@ -33,10 +34,10 @@ class OneWaveTests(unittest.TestCase):
             records = root / "fixture.txt"
             records.write_text("".join(f"{i} 20.0000 fixture\n" for i in range(1, 100_001)))
             with patch.object(blitz_plan, "ROOT", root):
-                manifest = blitz_plan.prepare(records, 20)
-        output = subprocess.check_output([sys.executable, "blitz_plan.py", "--matrix", "--shards", "20"])
+                manifest = blitz_plan.prepare(records, 19)
+        output = subprocess.check_output([sys.executable, "blitz_plan.py", "--matrix", "--shards", "19"])
         self.assertEqual(manifest["matrix"], json.loads(output))
-        self.assertEqual(manifest["search_seconds"], 18_000)
+        self.assertEqual(manifest["search_seconds"], (16_464 if os.getenv("HUNTER_CONTINUE") else 18_000))
 
     def test_kickoff_wait_and_late_admission(self):
         states = iter([65, 90])
@@ -51,8 +52,8 @@ class OneWaveTests(unittest.TestCase):
     def fixture(self):
         timestamp = datetime.fromtimestamp(95, timezone.utc).isoformat()
         return [{"manifest": dict(r, shard=str(r["shard"]), run_id="123", outcome="completed",
-                                   stop_reason="configured hunt deadline", hunt_seconds_requested=18_000,
-                                   hunt_started_at=timestamp)} for r in blitz_plan.matrix(20)["include"]]
+                                   stop_reason="configured hunt deadline", hunt_seconds_requested=(16_464 if os.getenv("HUNTER_CONTINUE") else 18_000),
+                                   hunt_started_at=timestamp)} for r in blitz_plan.matrix(19)["include"]]
 
     def test_complete_coverage_and_late_native_start(self):
         records = self.fixture()
@@ -68,7 +69,7 @@ class OneWaveTests(unittest.TestCase):
         records[1]["manifest"]["run_id"] = "122"
         c = coverage(records[:-1] + [records[2]], "123", 90)
         self.assertFalse(c["complete"])
-        self.assertEqual(c["missing_shards"], [1, 19])
+        self.assertEqual(c["missing_shards"], [1, 18])
         self.assertEqual(c["not_full_duration_shards"], [0])
         self.assertEqual(c["duplicate_shards"], [2])
         self.assertEqual(c["foreign_or_malformed"], 1)

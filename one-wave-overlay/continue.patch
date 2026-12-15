@@ -1,0 +1,30 @@
+--- a/blitz_campaign.py
++++ b/blitz_campaign.py
+@@ -373,7 +373,27 @@
+     state = render_state((root / "cloud-state-template.tsv").read_text(), config["base"])
+     if not any(line.startswith(f"P{config['P']}_d{config['d']}_") for line in state.splitlines()):
+         raise ValueError("assigned arm is absent from the state template")
++    parent = os.getenv("HUNTER_CONTINUE")
++    if parent:
++        # The old cursor includes reservations still running on cancellation.
++        # Replay from the earliest active batch, retaining the learned prices.
++        if parent != "49464055978" or config["seconds"] != 16464:
++            raise ValueError("unexpected continuation")
++        saved = json.loads((root / "continuation.json").read_text())[str(config["shard"])]
++        row = saved["row"]
++        lo, hi = namespace_bounds(parent, config["shard"])
++        cursor = int(row[4])
++        if (saved["arm"] != config["arm"] or saved["variant"] != config["variant"]
++                or row[0] != f"P{config['P']}_d{config['d']}_L1e9"
++                or row[16] != "2" or not lo <= cursor < hi or cursor % 2 != 1):
++            raise ValueError("invalid checkpoint")
++        config.update(base=cursor, exclusive_end=hi)
++        state = render_state(state, cursor)
++        state = "\n".join("\t".join(row) if line.split("\t")[0] == row[0] else line
++                          for line in state.splitlines()) + "\n"
+     manifest = prepare_manifest(config, root)
++    if parent:
++        manifest.update(continued_from=parent, namespace_width=str(hi-cursor))
+     with socket.socket() as probe:
+         probe.bind(("127.0.0.1", config["port"]))
+     report.atomic_text(root / "state.tsv", state)

@@ -15,8 +15,8 @@ MERITS_URL = "https://primegaps.cloudygo.com/merits.txt"
 
 
 def matrix(shards=100):
-    if shards not in (20, 100):
-        raise ValueError("choose the 20-shard one-wave or 100-shard full campaign")
+    if shards not in (19, 20, 100):
+        raise ValueError("choose 19, 20 or 100 shards")
     # Each ten-job group has the same mix, so queued waves are comparable.
     # 40/40/20 by family; 80 baseline + 20 half-cutoff, interleaved in advance.
     group = [
@@ -75,9 +75,9 @@ def prepare(source=None, shards=100):
         compiler_sha=COMPILER_SHA, hunter_sha=os.environ.get("GITHUB_SHA"),
         hunter_binary_sha256=hashlib.sha256((ROOT / "hunter").read_bytes()).hexdigest()
         if (ROOT / "hunter").exists() else None,
-        matrix=declared_matrix, search_seconds=18000, job_seconds=60,
+        matrix=declared_matrix, search_seconds=16464 if os.getenv("HUNTER_CONTINUE") else 18000, job_seconds=60,
         objective="record-table improvements; measured tails at merit 20/25/29/30",
-        experiment=f"{shards // 5} half-cutoff shards; unproven yield hypothesis",
+        experiment=f'{sum(r["variant"] == "half-cutoff" for r in declared_matrix["include"])} half-cutoff shards; unproven yield hypothesis',
     )
     (ROOT / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     return manifest
@@ -89,7 +89,7 @@ if __name__ == "__main__":
     parser.add_argument("--github-output", action="store_true")
     parser.add_argument("--prepare", action="store_true")
     parser.add_argument("--source")
-    parser.add_argument("--shards", type=int, choices=(20, 100), default=100)
+    parser.add_argument("--shards", type=int, choices=(19, 20, 100), default=100)
     args = parser.parse_args()
     if args.prepare:
         manifest = prepare(args.source, args.shards)

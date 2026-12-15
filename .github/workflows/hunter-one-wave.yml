@@ -1,7 +1,7 @@
 name: Hunter one-wave benchmark
-run-name: "One Hunter wave · 16 baseline + 4 half-cutoff · five hours each"
+run-name: "One Hunter wave · 15 baseline + 4 half-cutoff · one slot reserved"
 
-# Branch-triggered evening launch explicitly requested on Dec 14; main stays manual-only.
+# Only the direct successor push can resume this cancelled wave. Later launches get fresh ranges.
 on:
   push:
     branches:
@@ -15,6 +15,9 @@ on:
         type: boolean
         required: true
         default: false
+
+env:
+  HUNTER_CONTINUE: ${{ github.event.before == '160ff92d5c297a8f2de781a710cf55ed13110ccc' && '49464055978' || '' }}
 
 permissions:
   contents: read
@@ -50,6 +53,8 @@ jobs:
           for f in blitz_plan.py blitz_one_wave.py blitz_one_wave_tests.py; do
             install -m 0644 ".one-wave-deployment/one-wave-overlay/$f" "$f"
           done
+          git apply .one-wave-deployment/one-wave-overlay/continue.patch
+          cp .one-wave-deployment/one-wave-overlay/continuation.json .
       - name: Require a fresh run and the public standard-runner repository
         env:
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
@@ -78,12 +83,12 @@ jobs:
           set -o pipefail
           mkdir -p build/blitz-validation
           python3 -u blitz_one_wave_tests.py
-          python3 -u blitz_tests.py --native 2>&1 | tee build/blitz-validation/test-output.txt
+          env -u HUNTER_CONTINUE python3 -u blitz_tests.py --native 2>&1 | tee build/blitz-validation/test-output.txt
       - name: Freeze live records and independently verified local results
-        run: python3 blitz_plan.py --prepare --shards 20
-      - name: Create the predeclared 20-shard matrix
+        run: python3 blitz_plan.py --prepare --shards 19
+      - name: Create the predeclared 19-shard matrix
         id: plan
-        run: python3 blitz_plan.py --matrix --shards 20 --github-output
+        run: python3 blitz_plan.py --matrix --shards 19 --github-output
       - name: Package the exact tested binary and record snapshot
         run: tar -czf hunter-blitz-runtime.tar.gz hunter records.txt build-manifest.json
       - uses: actions/upload-artifact@v4
@@ -114,7 +119,7 @@ jobs:
     timeout-minutes: 340
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 19
       matrix: ${{ fromJSON(needs.build-and-validate.outputs.matrix) }}
     steps:
       - name: Check out the pinned campaign source
@@ -134,6 +139,8 @@ jobs:
           for f in blitz_plan.py blitz_one_wave.py blitz_one_wave_tests.py; do
             install -m 0644 ".one-wave-deployment/one-wave-overlay/$f" "$f"
           done
+          git apply .one-wave-deployment/one-wave-overlay/continue.patch
+          cp .one-wave-deployment/one-wave-overlay/continuation.json .
       - uses: actions/download-artifact@v4
         with:
           name: hunter-blitz-runtime
@@ -147,7 +154,7 @@ jobs:
           HUNTER_ARM: ${{ matrix.arm }}
           HUNTER_SHARD: ${{ matrix.shard }}
           HUNTER_VARIANT: ${{ matrix.variant }}
-          HUNTER_SECONDS: "18000"
+          HUNTER_SECONDS: ${{ env.HUNTER_CONTINUE != '' && '16464' || '18000' }}
           HUNTER_STARTS_AT: ${{ needs.build-and-validate.outputs.starts_at }}
         run: |
           python3 blitz_one_wave.py start
@@ -205,6 +212,8 @@ jobs:
           for f in blitz_plan.py blitz_one_wave.py blitz_one_wave_tests.py; do
             install -m 0644 ".one-wave-deployment/one-wave-overlay/$f" "$f"
           done
+          git apply .one-wave-deployment/one-wave-overlay/continue.patch
+          cp .one-wave-deployment/one-wave-overlay/continuation.json .
       - uses: actions/download-artifact@v4
         with:
           pattern: hunter-blitz-result-*
