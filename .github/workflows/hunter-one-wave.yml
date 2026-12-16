@@ -233,3 +233,5 @@ jobs:
           path: build/blitz-aggregate
           retention-days: 3
           if-no-files-found: error
+
+# One fresh bounded benchmark restart authorized 2026-12-16T05:52:39.765804+00:00
