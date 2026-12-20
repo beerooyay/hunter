@@ -1,0 +1,93 @@
+name: Merit mech v4 matched extreme-tail challenge
+run-name: "Mech v4 · 8 matched pairs · 40–55 merit"
+on:
+  push:
+    branches: [research/mech-v4-20261219]
+    paths: [.github/workflows/merit-mech-v4.yml]
+permissions:
+  contents: read
+concurrency:
+  group: merit-mech-v4-20261219
+  cancel-in-progress: false
+jobs:
+  compare:
+    name: "${{ matrix.name }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 260
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include:
+          - {"shard":0,"name":"F40 low-cost policy","P":503,"D":210,"phase":151,"control_kind":"mech","control_D":210,"control_phase":151,"control_policy":"ordinary","band":"low","batch":1000,"zsh":10000,"zd":100000,"targets":"15,20,25,29,35,40"}
+          - {"shard":1,"name":"F40 mid-band policy","P":709,"D":210,"phase":17,"control_kind":"mech","control_D":210,"control_phase":17,"control_policy":"random","band":"low","batch":500,"zsh":10000,"zd":100000,"targets":"15,20,25,29,35,40"}
+          - {"shard":2,"name":"F50 release 13","P":1009,"D":30030,"phase":26771,"control_kind":"mech","control_D":2310,"control_phase":1289,"control_policy":"tail","band":"high","batch":500,"zsh":10000,"zd":100000,"targets":"15,20,25,29,35,40,45,50"}
+          - {"shard":3,"name":"F50 fast family","P":503,"D":2310,"phase":1387,"control_kind":"mech","control_D":210,"control_phase":59,"control_policy":"tail","band":"high","batch":1000,"zsh":10000,"zd":100000,"targets":"15,20,25,29,35,40,45,50"}
+          - {"shard":4,"name":"F55 small expanded","P":1439,"D":30030,"phase":28727,"control_kind":"mech","control_D":2310,"control_phase":"auto","control_policy":"tail","band":"high","batch":250,"zsh":10000,"zd":100000,"targets":"15,20,25,29,35,40,45,50,55"}
+          - {"shard":5,"name":"F40 vs production 6007","P":6007,"D":510510,"phase":103577,"control_kind":"native","control_D":2310,"control_phase":2047,"cutoff":0.11581,"band":"high","batch":80,"zsh":50000,"zd":1000000,"targets":"15,20,25,29,35,40"}
+          - {"shard":6,"name":"F50 vs production 8009","P":8009,"D":9699690,"phase":5195083,"control_kind":"native","control_D":2310,"control_phase":527,"cutoff":0.113335,"band":"high","batch":60,"zsh":50000,"zd":1000000,"targets":"15,20,25,29,35,40,45,50"}
+          - {"shard":7,"name":"F55 quadruple release","P":10007,"D":223092870,"phase":29726117,"control_kind":"mech","control_D":2310,"control_phase":1781,"control_policy":"tail","band":"high","batch":60,"zsh":50000,"zd":1000000,"targets":"15,20,25,29,35,40,45,50,55"}
+    steps:
+      - name: Guard fresh standard public runner
+        env:
+          VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REPOSITORY" = beerooyay/hunter
+          test "$VISIBILITY" = public
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build optimized mech
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y g++ libgmp-dev python3-gmpy2
+          g++ -O3 -std=c++17 research/mech-v4/mech.cpp -lgmpxx -lgmp -o mech
+      - name: Build the original Praetor Hunter on production-control pairs
+        if: matrix.control_kind == 'native'
+        run: |
+          sudo apt-get install -y clang cargo
+          git init /tmp/Praetor
+          git -C /tmp/Praetor remote add origin https://github.com/ceeboozwah/Praetor.git
+          git -C /tmp/Praetor fetch --depth 1 origin e51ddcc577bbb2030c75c0b3bbb2ac2ce85c47cd
+          git -C /tmp/Praetor checkout --detach FETCH_HEAD
+          cargo build --release -p ourc --manifest-path /tmp/Praetor/Cargo.toml
+          OURC=/tmp/Praetor/target/release/ourc OUR_RUNTIME=/tmp/Praetor/compiler/runtime ./build.sh
+          test -s records.txt && sha256sum records.txt | tee frozen-record-table.sha256
+      - name: End-to-end short pair smoke
+        env:
+          PAIR: ${{ toJSON(matrix) }}
+        run: python3 -u research/mech-v4/run_pair.py --pair "$PAIR" --budget 15 --out smoke --smoke
+      - name: Matched one-core CPU budgets
+        env:
+          PAIR: ${{ toJSON(matrix) }}
+        run: python3 -u research/mech-v4/run_pair.py --pair "$PAIR" --budget 5400 --out results
+      - name: Independently recheck exceptional lane maxima
+        if: always()
+        run: |
+          mkdir -p results
+          timeout --signal=TERM 300s /usr/bin/python3 -u - <<'PY' > results/exceptional-verification.log 2>&1 || true
+          import json,glob,gmpy2
+          for name in glob.glob('results/*-summary.json'):
+              x=json.load(open(name));b=x.get('results',{}).get('best')
+              if not b or b['merit']<35:continue
+              n=gmpy2.primorial(b['P'])//b['d']*b['m']
+              p=n-b['left'];q=n+b['right']
+              print(name,b,'endpoint p/q',gmpy2.is_prime(p,25),gmpy2.is_prime(q,25),flush=True)
+              print('independent next-prime agrees',gmpy2.next_prime(p)==q,flush=True)
+          PY
+      - name: Preserve complete raw logs and checkpoints
+        if: always()
+        run: |
+          mkdir -p results
+          if [ -d smoke ]; then tar -czf results/smoke.tar.gz smoke; fi
+          if [ -f frozen-record-table.sha256 ]; then cp frozen-record-table.sha256 results/; fi
+          find results -type f \( -name '*.csv' -o -name '*.tsv' \) -size +100k -exec gzip -1 {} +
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merit-mech-v4-pair-${{ matrix.shard }}
+          path: results/
+          retention-days: 30
+          compression-level: 1
+          if-no-files-found: warn
