@@ -1,0 +1,36 @@
+name: Merit MECH v7 - periodic extreme-tail search
+on:
+  push:
+    branches: [research/mech-v7-20261220]
+    paths: ['.github/workflows/merit-mech-v7.yml']
+permissions:
+  contents: read
+jobs:
+  matched:
+    if: github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 190
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        pair: [0, 1, 2, 3]
+    name: v7 matched pair ${{ matrix.pair }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build portable GMP engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev
+          mkdir -p build
+          g++ -O3 -std=c++17 research/mech-v7/mech.cpp -lgmpxx -lgmp -o build/v7
+      - name: Run matched 90 CPU-minute lanes
+        run: python3 research/mech-v7/run_v7.py ${{ matrix.pair }} --cpu 5400 --bin build --out results
+      - name: Upload exact retained results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-v7-pair-${{ matrix.pair }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
