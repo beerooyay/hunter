@@ -1,0 +1,36 @@
+name: Merit MECH v8 - guarded extreme-tail historical families
+on:
+  push:
+    branches: [research/mech-v8-20261220]
+    paths: ['.github/workflows/merit-mech-v8.yml']
+permissions:
+  contents: read
+jobs:
+  matched:
+    if: github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 145
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        pair: [0, 1, 2]
+    name: v8 matched pair ${{ matrix.pair }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build portable GMP engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev
+          mkdir -p build
+          g++ -O3 -std=c++17 research/mech-v8/mech.cpp -lgmpxx -lgmp -o build/v8
+      - name: Run matched 60 CPU-minute lanes
+        run: python3 research/mech-v8/run_v8.py ${{ matrix.pair }} --cpu 3600 --bin build --out results
+      - name: Upload exact retained results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-v8-pair-${{ matrix.pair }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
