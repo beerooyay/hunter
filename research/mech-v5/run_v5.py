@@ -13,8 +13,8 @@ def anchors(P,items):
 
 P337=[367,379,397,383];P503=[547,593,509,571];P709=[761,787,719,887]
 P503K20=[547,593,509,571,521,541,563,599,619,641,613,607,617,577,757,661,647,643,587,653]
-def arm(P,D,phase,extra=(),policy='tail',targets='20,40',zverify=100000,engine='v5',batch=500):
-    return dict(P=P,D=D,phase=phase,Q=str(anchors(P,extra)),extra=list(extra),policy=policy,targets=targets,zverify=zverify,engine=engine,batch=batch)
+def arm(P,D,phase,extra=(),policy='tail',targets='20,40',zverify=100000,engine='v5',batch=500,shift=0.0):
+    return dict(P=P,D=D,phase=phase,Q=str(anchors(P,extra)),extra=list(extra),policy=policy,targets=targets,zverify=zverify,engine=engine,batch=batch,shift=shift)
 PAIRS=[
  ('F40-337-sparse',arm(337,210,151),arm(337,210,151,P337)),
  ('F40-503-sparse',arm(503,210,151),arm(503,210,151,P503)),
@@ -23,16 +23,18 @@ PAIRS=[
  ('F40-503-tempered',arm(503,210,151,P503),arm(503,210,151,P503,policy='tempered')),
  ('F50-1009-speed',arm(1009,2310,1289,targets='20,50',engine='v4'),arm(1009,2310,1289,targets='20,50',zverify=1000000)),
  ('F50-503-tempered',arm(503,210,59,P503,targets='20,50'),arm(503,210,59,P503,targets='20,50',policy='tempered')),
+ ('F40-503-virtual-center',arm(503,210,151,engine='shift'),arm(503,210,151,engine='shift',shift=.25)),
 ]
 def command(a,pair,lane,cpu,output,bindir,max_batches):
     P,D,Q=a['P'],a['D'],int(a['Q']); slot=pair*2+lane
     # Disjoint, deliberately fresh reservations. Anchored families use reduced n; actual m=nQ.
-    start=8200000000000000000+slot*100000000000000 if Q==1 else 1000000000000+slot*200000000000
+    start=8250000010000000000+slot*100000000000000 if Q==1 else 1010100000000+slot*200000000000
     phase=(a['phase']*pow(Q,-1,D))%D
     a['reduced_start']=str(start);a['reduced_phase']=phase;a['max_batches']=max_batches
     path=str(Path(bindir).resolve()/a['engine'])
     cmd=[path,str(P),str(D),str(start),str(max_batches),str(a['batch']),'.125','10000','100000',str(output),str(cpu),'.02',a['targets'],a['policy'],str(11207+slot),'1',str(phase)]
     if a['engine']=='v5':cmd.extend([str(a['zverify']),str(Q)])
+    if a['engine']=='shift':cmd.extend([str(a['zverify']),str(a['shift'])])
     return cmd
 def summary(a,output,rc,dest,elapsed_cpu):
     p=Path(output); counts=Counter(); statuses=Counter(); screen=deep=tested=complete=prp=verify=0; cpu=0.; masses={};best=[]; fields=None; serial=0
