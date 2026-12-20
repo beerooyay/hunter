@@ -1,0 +1,98 @@
+name: Merit 40 research hunt
+run-name: "F40 research · four families · eight lanes"
+on:
+  push:
+    branches: [research/merit40-20261219]
+    paths: [.github/workflows/merit40-research.yml]
+permissions:
+  contents: read
+concurrency:
+  group: merit40-research-20261219
+  cancel-in-progress: false
+jobs:
+  target:
+    name: "F40 P=${{ matrix.P }} D=${{ matrix.D }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {P: 337, D: 210, shard: 0}
+          - {P: 503, D: 210, shard: 1}
+          - {P: 709, D: 210, shard: 2}
+          - {P: 1009, D: 2310, shard: 3}
+    steps:
+      - name: Guard public standard runner and fresh attempt
+        env:
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        run: |
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_REPOSITORY" = beerooyay/hunter
+          test "$REPO_VISIBILITY" = public
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test F40 hunter
+        env:
+          P: ${{ matrix.P }}
+          D: ${{ matrix.D }}
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libgmp-dev g++
+          g++ -O3 -std=c++17 research/merit40/hunt40.cpp -lgmpxx -lgmp -o hunt40
+          mkdir -p results
+          ./hunt40 "$P" "$D" 5900000000000000000 1 100 .125 10000 100000 results/smoke.csv 20 .02 | tee results/smoke.log
+          test -s results/smoke.csv.batches
+      - name: Hunt disjoint multiplier intervals
+        env:
+          P: ${{ matrix.P }}
+          D: ${{ matrix.D }}
+          SHARD: ${{ matrix.shard }}
+        run: |
+          namespace=$((5300000000000000000 + (GITHUB_RUN_ID % 100000)*8000000000000))
+          pids=()
+          for inner in 0 1; do
+            lane=$((2*SHARD+inner))
+            low=$((namespace+lane*1000000000000))
+            high=$((low+1000000000000))
+            echo "lane=$lane P=$P D=$D m_start=$low m_exclusive_max=$high" | tee -a results/ranges.txt
+            timeout --signal=TERM 15600s ./hunt40 "$P" "$D" "$low" 100000 2000 .125 10000 100000 "results/lane-$lane.csv" 15000 .02 >"results/lane-$lane.log" 2>&1 &
+            pids+=("$!")
+          done
+          bad=0
+          for pid in "${pids[@]}"; do
+            rc=0
+            wait "$pid" || rc=$?
+            echo "lane_process=$pid exit=$rc" >> results/ranges.txt
+            if [ "$rc" != 0 ] && [ "$rc" != 124 ]; then bad=1; fi
+          done
+          exit "$bad"
+      - name: Extract completed gaps and compress checkpoints
+        if: always()
+        run: |
+          mkdir -p results
+          python3 - <<'PY'
+          import csv,glob
+          for p in glob.glob("results/lane-*.csv"):
+              with open(p) as src, open(p+".complete.csv","w") as out:
+                  rows=csv.DictReader(src)
+                  w=csv.DictWriter(out,fieldnames=rows.fieldnames or [])
+                  if rows.fieldnames:
+                      w.writeheader()
+                      for row in rows:
+                          if row.get("status")=="complete":
+                              w.writerow(row)
+          PY
+          for f in results/lane-*.csv; do
+            if [ -f "$f" ] && [[ "$f" != *.complete.csv ]]; then gzip -1 "$f"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merit40-P${{ matrix.P }}-D${{ matrix.D }}
+          path: results/
+          retention-days: 30
+          compression-level: 1
+          if-no-files-found: warn
