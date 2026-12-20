@@ -1,0 +1,59 @@
+name: Merit MECH v5 sparse and calibrated
+on:
+  push:
+    branches: [research/mech-v5-20261220]
+    paths: [.github/workflows/merit-mech-v5.yml]
+permissions:
+  contents: read
+jobs:
+  paired:
+    if: github.event.repository.private == false && github.run_attempt == 1
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pair: 0
+            name: F40-337-sparse
+          - pair: 1
+            name: F40-503-sparse
+          - pair: 2
+            name: F40-503-anchor-scale
+          - pair: 3
+            name: F50-709-sparse
+          - pair: 4
+            name: F40-503-tempered
+          - pair: 5
+            name: F50-1009-speed
+          - pair: 6
+            name: F50-503-tempered
+          - pair: 7
+            name: F40-503-virtual-center
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build engines
+        run: |
+          mkdir -p build
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libgmp-dev
+          g++ -O3 -std=c++17 research/mech-v4/mech.cpp -lgmpxx -lgmp -o build/v4
+          g++ -O3 -std=c++17 research/mech-v5/mech_v5.cpp -lgmpxx -lgmp -o build/v5
+          g++ -O3 -std=c++17 research/mech-v5/mech_shift.cpp -lgmpxx -lgmp -o build/shift
+      - name: Matched CPU search
+        run: python research/mech-v5/run_v5.py ${{ matrix.pair }} --cpu 5400 --bin build --out results
+      - name: Upload compact audited summaries
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-v5-pair-${{ matrix.pair }}
+          path: |
+            results/**/summary.json
+            results/**/command.json
+            results/**/top.csv
+            results/**/sample.csv
+            results/**/*.batches
+            results/**/*.progress
+            results/**/run.log
+          retention-days: 30
