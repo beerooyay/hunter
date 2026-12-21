@@ -18,13 +18,64 @@ class OneWaveTests(unittest.TestCase):
         old = blitz_plan.matrix()
         self.assertEqual(old, blitz_plan.matrix(100))
         small = blitz_plan.matrix(19)
-        self.assertEqual(small["include"], old["include"][:19])
-        self.assertEqual(collections.Counter(r["arm"] for r in small["include"]),
-                         {"6007.2310": 8, "8009.2310": 7, "6007.210": 4})
+        expected = [dict(r) for r in old["include"][:19]]
+        if not os.getenv("HUNTER_CONTINUE"):
+            for i, arm in {5: "11657.210", 6: "16001.30030",
+                           15: "11657.210", 16: "16001.30030"}.items():
+                expected[i]["arm"] = arm
+        self.assertEqual(small["include"], expected)
+        counts = collections.Counter(r["arm"] for r in small["include"])
+        self.assertEqual(counts, {"6007.2310": 8, "8009.2310": 7, "6007.210": 4}
+                         if os.getenv("HUNTER_CONTINUE") else
+                         {"6007.2310": 6, "8009.2310": 5, "6007.210": 4,
+                          "11657.210": 2, "16001.30030": 2})
         self.assertEqual(collections.Counter(r["variant"] for r in small["include"]),
                          {"baseline": 15, "half-cutoff": 4})
         with self.assertRaises(ValueError):
             blitz_plan.matrix(21)
+
+    def test_frontier_families_config_and_native_shallow_smoke(self):
+        import blitz_campaign
+        root = Path(__file__).resolve().parent
+        for shard, arm in [(5, "11657.210"), (6, "16001.30030")]:
+            with self.subTest(arm=arm):
+                cfg = blitz_campaign.make_config({
+                    "GITHUB_RUN_ID": "50927138054", "HUNTER_SHARD": str(shard),
+                    "HUNTER_ARM": arm, "HUNTER_VARIANT": "baseline"}, cpu_count=4)
+                state = blitz_campaign.render_state(
+                    (root / "cloud-state-template.tsv").read_text(), cfg["base"])
+                rows = [line.split("\t") for line in state.splitlines()]
+                selected = [r for r in rows if r[1:3] == [str(cfg["P"]), str(cfg["d"])]]
+                self.assertEqual(len(selected), 1)
+                self.assertEqual(int(selected[0][4]), cfg["base"])
+                if (root / "hunter").is_file() and (root / "records.txt").is_file():
+                    env = dict(os.environ, HUNT_DRY="1", HUNTER_GPU="0")
+                    text = subprocess.check_output([
+                        str(root / "hunter"), "hunt", str(cfg["P"]), str(cfg["d"]),
+                        str(cfg["base"]), "12", selected[0][24], "1000000", "0", "15",
+                        str(root / "records.txt")], env=env, text=True, timeout=90, cwd=root)
+                    self.assertIn(f"P={cfg['P']}\td={cfg['d']}", text)
+                    self.assertIn("engine=praetor", text)
+
+    def test_new_gap_exports_only_verified_absent_sizes(self):
+        import blitz_report
+        from unittest.mock import patch
+        import tempfile
+        def row(g, m, old, status="OK", found=True):
+            return dict(gap=g, merit=m, expression=f"1*16001#/30030-{g}",
+                        verification_status=status, reported_found=found,
+                        evidence=[dict(previous_record_merit=old)],
+                        provenance=[dict(arm="16001.30030")])
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            result = blitz_report.write_frontier_exports(out, [
+                row(300000, "18.0", "0.0000"), row(300000, "19.0", "0.0000"),
+                row(300002, "20.0", "15.0000"),
+                row(300004, "20.0", "0.0000", "PENDING"),
+                row(300006, "20.0", "0.0000", found=False)])
+            self.assertEqual(result["unique_missing_gap_sizes"], 1)
+            self.assertEqual(result["by_arm"]["16001.30030"], 1)
+            self.assertTrue((out / "NEW_GAPS.txt").read_text().startswith("300000 19."))
 
     def test_cli_matrix_equals_manifest_without_live_fetch(self):
         with tempfile.TemporaryDirectory() as directory:

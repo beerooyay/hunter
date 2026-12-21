@@ -1,5 +1,14 @@
 --- a/blitz_campaign.py
 +++ b/blitz_campaign.py
+@@ -25,7 +25,7 @@
+ RUN_STRIDE = 100_000_000
+ SHARD_WIDTH = 262_144
+ MAX_SHARD = 255
+-ALLOWED_ARMS = {"6007.2310", "8009.2310", "6007.210", "8009.210"}
++ALLOWED_ARMS = {"6007.2310", "8009.2310", "6007.210", "8009.210", "11657.210", "16001.30030"}
+ HUNT_SECONDS = 18_000
+ DRAIN_SECONDS = 300
+ VERIFY_SECONDS = 600
 @@ -373,7 +373,27 @@
      state = render_state((root / "cloud-state-template.tsv").read_text(), config["base"])
      if not any(line.startswith(f"P{config['P']}_d{config['d']}_") for line in state.splitlines()):
@@ -28,3 +37,52 @@
      with socket.socket() as probe:
          probe.bind(("127.0.0.1", config["port"]))
      report.atomic_text(root / "state.tsv", state)
+--- a/cloud-state-template.tsv
++++ b/cloud-state-template.tsv
+@@ -6,3 +6,5 @@
+ P8009_d2310_L1e9	8009	2310	33828853365083	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	196909	3427	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+ P12007_d210_L1e9	12007	210	50871877109407	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	296113	5150	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+ P12007_d2310_L1e9	12007	2310	50861578227631	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	296053	5149	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
++P11657_d210_L1e9	11657	210	49300784355051	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	286968	4991	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
++P16001_d30030_L1e9	16001	30030	68230550212180	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	397154	6905	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
+--- a/blitz_report.py
++++ b/blitz_report.py
+@@ -314,6 +314,30 @@
+     return report
+ 
+ 
++def write_frontier_exports(directory, candidates):
++    directory = Path(directory)
++    best, by_arm = {}, {}
++    for row in sort_candidates(candidates):
++        if row["verification_status"] != "OK" or not row["reported_found"]:
++            continue
++        previous = [merit_value(e["previous_record_merit"]) for e in row["evidence"]
++                    if "previous_record_merit" in e]
++        if not previous or any(v != 0 for v in previous):
++            continue
++        gap = row["gap"]
++        best.setdefault(gap, row)
++        for p in row.get("provenance", []):
++            if p.get("arm"):
++                by_arm.setdefault(p["arm"], set()).add(gap)
++    atomic_text(directory / "NEW_GAPS.txt",
++                "".join(submission_line(best[g]) + "\n" for g in sorted(best)))
++    result = {"unique_missing_gap_sizes": len(best),
++              "by_arm": {k: len(v) for k, v in sorted(by_arm.items())},
++              "caveat": "Absent from frozen snapshot; check current public table before submission."}
++    write_json(directory / "frontier-summary.json", result)
++    return result
++
++
+ def aggregate(input_dir, output_dir):
+     """Merge per-job directories without treating duplicate artifacts as finds."""
+     input_dir, output_dir = Path(input_dir).resolve(), Path(output_dir).resolve()
+@@ -359,6 +383,7 @@
+               "error_count": sum(r["error_count"] for r in reports)}
+     output_dir.mkdir(parents=True, exist_ok=True)
+     write_exports(output_dir, candidates)
++    result["frontier"] = write_frontier_exports(output_dir, candidates)
+     write_json(output_dir / "blitz-aggregate.json", result)
+     text = (f"artifacts: {len(reports)}\nunique candidates: {len(candidates)}\n"
+             + f"ready record candidates: {result['ready_record_candidates']}\n"
