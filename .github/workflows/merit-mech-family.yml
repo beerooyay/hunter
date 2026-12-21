@@ -1,0 +1,36 @@
+name: Merit MECH family - 1439 family and untapped sisters
+on:
+  push:
+    branches: [research/mech-family-20261220]
+    paths: ['.github/workflows/merit-mech-family.yml']
+permissions:
+  contents: read
+jobs:
+  matched:
+    if: github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        pair: [0, 1]
+    name: family matched pair ${{ matrix.pair }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build portable GMP engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgmp-dev
+          mkdir -p build
+          g++ -O3 -std=c++17 research/mech-v8/mech.cpp -lgmpxx -lgmp -o build/family
+      - name: Run matched 45 CPU-minute lanes
+        run: python3 research/mech-family/run_family.py ${{ matrix.pair }} --cpu 2700 --bin build --out results
+      - name: Upload exact retained results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-family-pair-${{ matrix.pair }}
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
