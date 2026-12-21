@@ -1,0 +1,37 @@
+name: Merit MECH farm - law 2 records per CPU-hour (3853 vs 6007)
+on:
+  push:
+    branches: [research/mech-farm-20261221]
+    paths: ['.github/workflows/merit-mech-farm.yml']
+permissions:
+  contents: read
+jobs:
+  farm:
+    if: github.event.repository.private == false && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        rep: [0, 1]
+    name: farm rep ${{ matrix.rep }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build engine and fetch record list
+        run: |
+          sudo apt-get update && sudo apt-get install -y libgmp-dev
+          mkdir -p build && g++ -O3 -std=c++17 research/mech-v8/mech.cpp -lgmpxx -lgmp -o build/farm
+          git clone --depth 1 https://github.com/primegap-list-project/prime-gap-list.git pgl
+      - name: Run 3853 and 6007 lanes in parallel (5 CPU-hours each)
+        run: |
+          python3 research/mech-farm/run_farm.py 3853 --rep ${{ matrix.rep }} &
+          python3 research/mech-farm/run_farm.py 6007 --rep ${{ matrix.rep }} &
+          wait
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-farm-rep-${{ matrix.rep }}
+          path: results/
+          retention-days: 14
