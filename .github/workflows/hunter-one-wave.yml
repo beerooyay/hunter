@@ -1,6 +1,7 @@
 name: Mechs
-run-name: "Mechs · 19 workers · 60 minute · 10 farm / 5 discovery / 4 historic merit"
+run-name: "MECH hive · 19 workers · 60 minute · 8 speed / 6 merit / 5 historic 40+"
 on:
+  workflow_dispatch:
   push:
     branches: [research/mechs-sprint-60m-20261222]
     paths: [.github/workflows/hunter-one-wave.yml]
