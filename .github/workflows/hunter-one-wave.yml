@@ -1,5 +1,5 @@
 name: Mechs
-run-name: "Mechs · 19 workers · 10 minute record sprint"
+run-name: "Mechs · 19 workers · 10 minute research pilot"
 on:
   push:
     branches: [cloud/one-wave-launch-20261130]
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   build:
     name: Test mechs and freeze one record table
-    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.repository.private == false && github.event.before == '0ec9f0671b75d8f6b81956a095bbc2511794606e'
+    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.repository.private == false && github.event.before == '1e2aec94aca950bf65cd5b01d407d3a7edd6c302'
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     outputs:
@@ -47,9 +47,10 @@ jobs:
           cp ../pinned/blitz/known-results.tsv .
           g++ -std=c++17 -O3 -fopenmp mechs.cpp -lgmpxx -lgmp -o mechs
           g++ -std=c++17 -O3 mech.cpp -lgmpxx -lgmp -o tail
-          python3 -m unittest -v test_sprint
+          python3 -m unittest -v test_sprint test_study
           python3 sprint.py freeze
-          tar -czf ../runtime.tar.gz mechs tail sprint.py manifest.json records.txt
+          tar -czf ../runtime.tar.gz mechs tail sprint.py usage.py study.py manifest.json records.txt \
+            public-start.txt known-results.tsv mech.cpp mechs.cpp STUDY.md test_sprint.py test_study.py
       - uses: actions/upload-artifact@v4
         with:
           name: mech-runtime
@@ -94,7 +95,7 @@ jobs:
     needs: [build, mechs]
     name: Recheck records against the live list and deduplicate
     runs-on: ubuntu-24.04
-    timeout-minutes: 6
+    timeout-minutes: 12
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -116,3 +117,27 @@ jobs:
           path: aggregate/
           retention-days: 7
           if-no-files-found: error
+
+      - name: Audit the pilot after search and verification
+        if: always()
+        env:
+          STARTS_AT: ${{ needs.build.outputs.starts_at }}
+        run: python3 study.py
+      - name: Preserve raw and derived data even on partial runs
+        if: always()
+        run: |
+          find shards aggregate paper runtime.tar.gz -type f -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+      - name: Save reproducible research bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-study-${{ github.run_id }}
+          path: |
+            runtime.tar.gz
+            shards/
+            aggregate/
+            paper/
+            STUDY.md
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90

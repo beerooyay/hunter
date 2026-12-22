@@ -1,5 +1,6 @@
 """One 19-mech benchmark. Search for 600 seconds, then independently check candidates."""
 from pathlib import Path
+import usage
 import csv, hashlib, json, math, os, resource, subprocess, sys, time, urllib.request
 
 SECONDS = 600
@@ -54,17 +55,34 @@ def fetch():
             if n==2:raise
             time.sleep(2**n)
 
+def write_table(path, records):
+    Path(path).write_text("".join(f"{g} {m:.4f}\n" for g,m in sorted(records.items())))
+
+def gmp_version():
+    import ctypes
+    try:
+        lib=ctypes.CDLL("libgmp.so.10")
+        return ctypes.c_char_p.in_dll(lib,"__gmp_version").value.decode()
+    except (OSError,ValueError,AttributeError):
+        return None
+
 def freeze():
     records=fetch()
+    received=time.time()
+    write_table("public-start.txt",records)
     for line in Path("known-results.tsv").read_text().splitlines():
         if not line.strip():continue
         g,m,_=line.split()
         if not math.isfinite(float(m)) or float(m)<=0 or int(g)<=0:raise ValueError("local row")
         records[int(g)]=max(float(m),records.get(int(g),0))
-    Path("records.txt").write_text("".join(f"{g} {m:.4f}\n" for g,m in sorted(records.items())))
+    write_table("records.txt",records)
     cfg=dict(run=os.environ["GITHUB_RUN_ID"],revision=os.environ["GITHUB_SHA"],
              number=int(os.environ["GITHUB_RUN_NUMBER"]),source=URL,records=len(records),
-             files={p:sha(p) for p in ("records.txt","mechs","tail","sprint.py")},
+             public_received=received, schema=1,
+             compiler=subprocess.check_output(["g++","--version"],text=True).splitlines()[0],
+             gmp=gmp_version(),
+             files={p:sha(p) for p in ("records.txt","mechs","tail","sprint.py","usage.py",
+                "study.py","public-start.txt","known-results.tsv","mech.cpp","mechs.cpp")},
              seconds=SECONDS,matrix=matrix(),frozen=time.time())
     read_table(Path("records.txt").read_bytes())
     dump("manifest.json",cfg)
@@ -85,12 +103,16 @@ def command(a,seconds,cores,out):
 
 def read_results(path,a,records):
     stats=dict(tested=0,prps=0,completed=0,best=0,tails={str(t):0 for t in (20,25,29,30,40)})
+    stats.update(outcomes={},endpoint_prps=0)
     hits=[]
     with open(path) as f:
         for row in csv.DictReader(f):
             stats["tested"]+=1
             stats["prps"]+=int(row["actual_PRPs"])
-            if row["status"]!="complete":continue
+            status=row["status"]
+            stats["outcomes"][status]=stats["outcomes"].get(status,0)+1
+            stats["endpoint_prps"]+=int(row.get("verification_PRPs",0))
+            if status!="complete":continue
             p,d,m,l,r,g=(int(row[k]) for k in ("P","d","m","left","right","gap"))
             score=float(row["merit"])
             if (not a["start"]<=m<a["stop"] or m%d!=a["phase"] or
@@ -102,7 +124,7 @@ def read_results(path,a,records):
             for t in stats["tails"]:stats["tails"][t]+=int(score>=int(t))
             old=records.get(g,0.)
             if score>=old-.00005 or score>=29:
-                hits.append(dict(p=p,d=d,m=m,left=l,right=r,gap=g,merit=score,old=old,
+                hits.append(dict(core=a["core"],row=stats["tested"],p=p,d=d,m=m,left=l,right=r,gap=g,merit=score,old=old,
                                  expression=f"{m}*{p}#/{d}-{l}",status="pending"))
     return stats,hits
 
@@ -130,7 +152,8 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
     count=1 if PLAN[shard][0]=="new" else cores
     lanes=[lane(shard,i,cfg["number"]) for i in range(count)]
     rep=dict(run=cfg["run"],shard=shard,seconds=seconds,cores=cores,epoch=epoch,
-             snapshot=cfg["files"]["records.txt"],lanes=lanes,hits=[],finished=False)
+             snapshot=cfg["files"]["records.txt"],lanes=lanes,hits=[],finished=False,
+             host=usage.host(),verification_cpu_seconds=0.)
     report=out/"report.json"
     dump(report,rep)
     if time.time()<epoch:time.sleep(epoch-time.time())
@@ -148,17 +171,17 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
                 threads.append(subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT))
         dump(report,rep)
         while time.monotonic()<deadline:
-            if any(p.poll() is not None for p in threads):break
+            if any(usage.reap(p,a) for p,a in zip(threads,lanes)):break
             time.sleep(min(.2,max(0,deadline-time.monotonic())))
     finally:
         rep["stop"]=time.time()
-        for p in threads:
-            if p.poll() is None:p.terminate()
-        for p in threads:
-            try:p.wait(timeout=12)
-            except subprocess.TimeoutExpired:p.kill();p.wait()
+        usage.stop(threads,lanes)
+    rep["drained"]=time.time()
     rep["search_cpu_seconds"]=cpu()-t0
     rep["codes"]=[p.returncode for p in threads]
+    dump(report,rep)
+    if abs(rep["search_cpu_seconds"]-sum(a["usage"]["cpu_s"] for a in lanes))>.002:
+        raise RuntimeError("per-lane accounting mismatch")
     for a in lanes:
         stats,hits=read_results(out/(str(a["core"])+".csv"),a,records)
         a["metrics"]=stats
@@ -169,7 +192,11 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
     limit=time.monotonic()+900
     for h in sorted(rep["hits"],key=lambda h:(h["old"]>=h["merit"],-h["merit"])):
         if time.monotonic()>=limit:break
-        verify(h,cores,limit-time.monotonic())
+        before=cpu()
+        clock=time.monotonic()
+        verify(h,cores,max(.001,limit-clock))
+        h["verify_wall_s"]=time.monotonic()-clock
+        h["verify_cpu_s"]=cpu()-before
         rep["verification_cpu_seconds"]=cpu()-t0-rep["search_cpu_seconds"]
         dump(report,rep)
         print(json.dumps(h),flush=True)
@@ -209,6 +236,9 @@ def collect(cfg,epoch):
         hits.extend(dict(h,shard=i) for h in r["hits"])
     dump(out/"all-candidates.json",hits)
     live=fetch()
+    received=time.time()
+    write_table(out/"public-end.txt", live)
+    dump(out/"end.json",dict(received=received,sha256=sha(out/"public-end.txt")))
     ready,pending,ties,high=reconcile(hits,live)
     def export(name,rows):
         (out/name).write_text("".join(f'{x["gap"]} {x["merit"]:.4f} {x["expression"]}\n' for x in rows))
