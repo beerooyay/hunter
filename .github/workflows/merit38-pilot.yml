@@ -1,0 +1,99 @@
+name: Merit 38.1 isolated pilot
+run-name: "Mech 20 · 38.1 geometry · 600 seconds"
+on:
+  push:
+    branches: [research/merit38-pilot-20261221]
+    paths: [.github/workflows/merit38-pilot.yml]
+permissions:
+  contents: read
+concurrency:
+  group: merit38-isolated-pilot
+  cancel-in-progress: false
+jobs:
+  pilot:
+    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            research/merit38-pilot
+            mechs-sprint
+      - name: Build and smoke test
+        run: |
+          set -eu
+          if ! dpkg -s libgmp-dev >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libgmp-dev
+          fi
+          g++ -std=c++17 -O3 research/merit38-pilot/mech.cpp -lgmpxx -lgmp -o tail38
+          g++ -std=c++17 -O3 -fopenmp mechs-sprint/mechs.cpp -lgmpxx -lgmp -o verify38
+          for policy in tail count38; do
+            ./tail38 337 210 70000000000000 1000 32 .125 10000 100000 /tmp/smoke-$policy.csv 1 .02 20,30,38.1 "$policy" 12345 1 1 3000000 1 1 10000
+          done
+      - name: Paired 600-second hunt (one runner)
+        run: |
+          set -eu
+          mkdir -p results
+          nproc | tee results/cores.txt
+          cp research/merit38-pilot/mech.cpp results/
+          pids=()
+          for family in "337 210 70000000000000 382101" "353 2310 71000000000000 382102"; do
+            read -r p d m seed <<< "$family"
+            for policy in tail count38; do
+              stem=results/$p-$d-$policy.csv
+              timeout --signal=TERM --kill-after=10s 600s ./tail38 "$p" "$d" "$m" 100000 128 .125 10000 100000 "$stem" 600 .02 20,30,38.1 "$policy" "$seed" 128 auto 3000000 1 1 10000 > "$stem.log" 2>&1 &
+              pids+=("$!")
+            done
+          done
+          err=0
+          for pid in "${pids[@]}"; do
+            rc=0
+            wait "$pid" || rc=$?
+            if [ "$rc" -ne 0 ] && [ "$rc" -ne 124 ]; then err=1; fi
+          done
+          exit "$err"
+      - name: Rank and independently check candidates
+        if: always()
+        run: |
+          python3 - <<'PY'
+          import csv, pathlib, subprocess, json, os, math
+          base=pathlib.Path('results')
+          base.mkdir(exist_ok=True)
+          summaries=[]; hits={}
+          for f in sorted(base.glob('*.csv')):
+              rows=list(csv.DictReader(f.open()))
+              batches=list(csv.DictReader(pathlib.Path(str(f)+'.batches').open()))
+              complete=[r for r in rows if r['status']=='complete']
+              complete.sort(key=lambda r:float(r['merit']),reverse=True)
+              cpu=sum(float(r['cpu_s']) for r in batches)
+              mass=sum(float(r['retained_mass'].split(';')[-1]) for r in batches)
+              out={'lane':f.stem,'cpu_s':cpu,'screened':sum(int(r['screened']) for r in batches),'tested':len(rows),'completed':len(complete),'prps':sum(int(r['actual_PRPs']) for r in rows),'best_merit':float(complete[0]['merit']) if complete else None,'modeled_retained_F38_1':mass,'modeled_F38_1_per_cpu_hour':mass*3600/cpu if cpu else None,'hits_30':sum(float(r['merit'])>=30 for r in complete),'hits_38_1':sum(float(r['merit'])>=38.1 for r in complete)}
+              summaries.append(out)
+              for r in complete[:1]+[r for r in complete if float(r['merit'])>=30]:
+                  key=(r['P'],r['d'],r['m'],r['left'],r['right'])
+                  hits[key]=r
+          checks=[]
+          for key,r in sorted(hits.items(),key=lambda x:float(x[1]['merit']),reverse=True):
+              try:
+                  cp=subprocess.run(['./verify38','verify',*key,'2'],capture_output=True,text=True,timeout=20)
+                  val=float(cp.stdout.strip()) if cp.returncode==0 else None
+                  ok=val is not None and math.isclose(val,float(r['merit']),rel_tol=1e-10)
+                  checks.append({'candidate':r,'independent_check':ok,'merit':val,'stderr':cp.stderr})
+              except Exception as e:checks.append({'candidate':r,'independent_check':False,'error':str(e)})
+          report={'lanes':summaries,'checks':checks,'note':'count38 omits exact shallow score; deep selection and pruning are identical; F38.1 is a model, not an observed hit rate. GMP probable-prime checks, not certificates.'}
+          (base/'summary.json').write_text(json.dumps(report,indent=2))
+          print(json.dumps(report,indent=2))
+          with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as g:
+              g.write('## 38.1 pilot\n\n| lane | cpu s | screened | best merit | modeled F38.1 / CPU hour | hits >=38.1 |\n|---|---:|---:|---:|---:|---:|\n')
+              for x in summaries:g.write(f"| {x['lane']} | {x['cpu_s']:.1f} | {x['screened']} | {x['best_merit']} | {x['modeled_F38_1_per_cpu_hour']} | {x['hits_38_1']} |\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: merit38-pilot-results
+          path: results/
+          retention-days: 90
+          if-no-files-found: error
