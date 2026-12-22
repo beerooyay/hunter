@@ -6,9 +6,10 @@ import sprint as s
 class TestMechs(unittest.TestCase):
     def test_fleet(self):
         self.assertEqual(len(s.PLAN),19)
-        self.assertEqual(sum(t[0]=='new' for t in s.PLAN),5)
-        self.assertEqual(sum(t[0]=='merit' for t in s.PLAN),4)
-        self.assertEqual(sum(t[1]==11657 for t in s.PLAN),3)
+        self.assertEqual(sum(t[0]=='new' for t in s.PLAN),8)
+        self.assertEqual(sum(t[0]=='merit' for t in s.PLAN),11)
+        self.assertEqual(sum(t[1]==16001 for t in s.PLAN),8)
+        self.assertEqual(sum(t[1]==1439 for t in s.PLAN),5)
         self.assertEqual(s.SECONDS,3600)
 
     def test_reservations(self):
