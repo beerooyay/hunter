@@ -5,42 +5,56 @@ import csv, hashlib, json, math, os, resource, subprocess, sys, time, urllib.req
 
 SECONDS = 3600
 URL = "https://primegaps.cloudygo.com/merits.txt"
-# 10 record farms, 5 gap-discovery specialists, 4 historic 40+ specialists.
+# 8 Garg-style discovery mechs, 6 diverse high-merit bands, 5 historic 1439# bands.
+# The 16001#/30030 phases are taken from coefficients in the published A.Garg batches;
+# workers search disjoint, previously unassigned multiplier windows.
 PLAN = [
-    ("volume",3853,210,31), ("control",3853,2310,79),
-    ("control",3853,2310,79), ("control",3853,2310,79),
-    ("volume",6007,210,31), ("volume",6007,210,17),
-    ("volume",6007,2310,79), ("volume",6007,2310,151),
-    ("volume",8009,2310,79), ("volume",8009,2310,151),
-    ("new",11657,210,197), ("new",11657,210,11),
-    ("new",11657,210,149), ("new",16001,30030,19181),
-    ("new",16001,30030,28199),
-    ("merit",337,210,61), ("merit",1439,2310,53),
-    ("merit",1439,2310,359), ("merit",1439,2310,1993)]
-# Multipliers from published merit >=40 records. Use their actual m mod d,
-# not the residue of the primorial center. Never recheck the known record.
+    ("new",16001,30030,22843), ("new",16001,30030,28417),
+    ("new",16001,30030,25177), ("new",16001,30030,7289),
+    ("new",16001,30030,8963),  ("new",16001,30030,2077),
+    ("new",16001,30030,24671), ("new",16001,30030,22027),
+    ("merit",337,210,61), ("merit",373,210,1),
+    ("merit",409,30,1), ("merit",421,210,1),
+    ("merit",503,210,1), ("merit",521,210,1),
+    ("merit",1439,2310,53), ("merit",1439,2310,359),
+    ("merit",1439,2310,1993), ("merit",1439,2310,1303),
+    ("merit",1439,2310,1181)
+]
+# Feasible uint64 multiplier anchors. Each core gets a distinct band; phase is derived
+# from the anchor so reservations remain wheel-coprime and reproducible.
 ANCHORS = {
- 15:[6213645659191,363988776293,6213645659191,363988776293],
- 16:[17440361647223,17325055497313,17546437666213,25769303913071],
- 17:[201504264571199,201151426732139,201261502249139,25394073504871],
- 18:[1223553299725363,1028561919506207,441041839285477,17440361647223]}
+  8:[6213645659191,363988776293,8213645659191,2363988776293],
+  9:[4000000000000000001,4002000000000000001,4004000000000000001,4006000000000000001],
+ 10:[5000000000000000001,5002000000000000001,5004000000000000001,5006000000000000001],
+ 11:[6000000000000000001,6002000000000000001,6004000000000000001,6006000000000000001],
+ 12:[8251500010435838041,8253500010435838041,8255500010435838041,8257500010435838041],
+ 13:[9000000000000000001,9002000000000000001,9004000000000000001,9006000000000000001],
+ 14:[17440361647223,17325055497313,17546437666213,25769303913071],
+ 15:[201504264571199,201151426732139,201261502249139,25394073504871],
+ 16:[1223553299725363,1028561919506207,441041839285477,17440361647223],
+ 17:[17440361647223,25394073504871,201151426732139,441041839285477],
+ 18:[25769303913071,201261502249139,1028561919506207,1223553299725363]
+}
 WIDTH = 500_000_000_000
 def lane(shard, core, number):
     if not (0<=shard<19 and 0<=core<4 and 0<number<100000):
         raise ValueError("invalid reservation")
     role,p,d,phase=PLAN[shard]
+    if p==16001:
+        width=20_000_000
+        low=4_000_000+((number-1)*8+shard)*width
+        low += (phase-low)%d
+        return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+width,core=core)
     if role=="merit":
         anchor=ANCHORS[shard][core]
         phase=anchor%d
-        # Unique run-number slots, with separate slots for repeated anchors.
-        width=50_000_000_000 if p==1439 else 20_000_000_000
-        offset=0
-        if shard==15 and core>=2:offset=1
-        if shard==18 and core==3:offset=1
-        low=anchor+100_000_000+((number-1)*2+offset)*width
+        if math.gcd(phase,d)!=1:
+            anchor += next(x for x in range(1,d) if math.gcd((anchor+x)%d,d)==1)
+            phase=anchor%d
+        width=1_000_000_000_000
+        low=anchor+100_000_000+((number-1)*4+core)*width
         return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+width,core=core,anchor=anchor)
-    low=10_000_000_000_000_000_000+(number*80+4*shard+core)*WIDTH
-    return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+WIDTH,core=core)
+    raise ValueError("unknown role")
 
 def matrix():
     return {"include":[dict(shard=i,role=a[0],p=a[1]) for i,a in enumerate(PLAN)]}
