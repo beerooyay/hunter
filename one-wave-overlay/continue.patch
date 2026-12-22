@@ -1,15 +1,54 @@
 --- a/blitz_campaign.py
 +++ b/blitz_campaign.py
-@@ -25,7 +25,7 @@
+@@ -25,7 +25,8 @@
  RUN_STRIDE = 100_000_000
  SHARD_WIDTH = 262_144
  MAX_SHARD = 255
 -ALLOWED_ARMS = {"6007.2310", "8009.2310", "6007.210", "8009.210"}
-+ALLOWED_ARMS = {"6007.2310", "8009.2310", "6007.210", "8009.210", "11657.210", "16001.30030"}
++FRONTIER_ARMS = {"16001.2310", "20011.30030", "24001.30030"}
++ALLOWED_ARMS = {"6007.2310", "8009.2310", "6007.210", "8009.210", "11657.210", "16001.30030"} | FRONTIER_ARMS
  HUNT_SECONDS = 18_000
  DRAIN_SECONDS = 300
  VERIFY_SECONDS = 600
-@@ -373,7 +373,27 @@
+@@ -364,6 +365,37 @@
+             "hunter_binary_sha256": binary_hash, "outcome": "prepared"}
+ 
+ 
++def prepare_discovery_policy(config, root, manifest):
++    """Private worker scoring policy, never the public/frozen record table.
++
++    A deliberately unreachable in-window merit excludes known sizes from
++    native scoring; absent sizes still have threshold zero. Verification
++    uses actual primes and actual merit, not this synthetic threshold.
++    """
++    if config["arm"] not in FRONTIER_ARMS:
++        return
++    source = root / "records.txt"
++    if report.sha256(source) != manifest["raw_record_table_sha256"]:
++        raise ValueError("discovery policy requires the exact frozen snapshot")
++    policy = root / "learning/known-records.txt"
++    if policy.exists():
++        raise ValueError("refusing to overwrite an existing worker policy")
++    rows = [line.split() for line in source.read_text().splitlines() if line.strip()]
++    gaps = [int(row[0]) for row in rows]
++    if len(gaps) < 100_000 or len(set(gaps)) != len(gaps):
++        raise ValueError("invalid frozen gap inventory")
++    policy.parent.mkdir(parents=True, exist_ok=True)
++    report.atomic_text(policy, "".join(f"{gap} 100.0000 policy-existing\n" for gap in gaps))
++    if policy.stat().st_size < 1_000_000:
++        raise ValueError("worker policy below native size guard")
++    manifest["search_policy"] = {
++        "kind": "missing-gap-only", "known_gap_threshold": "100.0000",
++        "known_gap_count": len(gaps), "policy_sha256": report.sha256(policy),
++        "source_records_sha256": manifest["raw_record_table_sha256"],
++        "note": "Synthetic search exclusion only; not a record merit or submission."
++    }
++
++
+ def run_campaign(config, root=ROOT):
+     root = Path(root).resolve()
+     for name in ("FOUND.tsv", "VERIFIED.tsv", "gaps.tsv", "jobs.tsv", "job-reservations.tsv", "blitz-manifest.json"):
+@@ -373,7 +405,28 @@
      state = render_state((root / "cloud-state-template.tsv").read_text(), config["base"])
      if not any(line.startswith(f"P{config['P']}_d{config['d']}_") for line in state.splitlines()):
          raise ValueError("assigned arm is absent from the state template")
@@ -32,6 +71,7 @@
 +        state = "\n".join("\t".join(row) if line.split("\t")[0] == row[0] else line
 +                          for line in state.splitlines()) + "\n"
      manifest = prepare_manifest(config, root)
++    prepare_discovery_policy(config, root, manifest)
 +    if parent:
 +        manifest.update(continued_from=parent, namespace_width=str(hi-cursor))
      with socket.socket() as probe:
@@ -39,19 +79,22 @@
      report.atomic_text(root / "state.tsv", state)
 --- a/cloud-state-template.tsv
 +++ b/cloud-state-template.tsv
-@@ -6,3 +6,5 @@
+@@ -6,3 +6,8 @@
  P8009_d2310_L1e9	8009	2310	33828853365083	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	196909	3427	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
  P12007_d210_L1e9	12007	210	50871877109407	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	296113	5150	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
  P12007_d2310_L1e9	12007	2310	50861578227631	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	296053	5149	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
 +P11657_d210_L1e9	11657	210	49300784355051	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	286968	4991	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
 +P16001_d30030_L1e9	16001	30030	68230550212180	1	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	397154	6905	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
++P16001_d2310_L1e9	16001	2310	68241566585786	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	397218	6907	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
++P20011_d30030_L1e9	20011	30030	85061413732938	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	495122	8607	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
++P24001_d30030_L1e9	24001	30030	102495560991323	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	596602	10370	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0
 --- a/blitz_report.py
 +++ b/blitz_report.py
-@@ -314,6 +314,30 @@
+@@ -314,6 +314,43 @@
      return report
  
  
-+def write_frontier_exports(directory, candidates):
++def write_frontier_exports(directory, candidates, reports=()):
 +    directory = Path(directory)
 +    best, by_arm = {}, {}
 +    for row in sort_candidates(candidates):
@@ -71,6 +114,19 @@
 +    result = {"unique_missing_gap_sizes": len(best),
 +              "by_arm": {k: len(v) for k, v in sorted(by_arm.items())},
 +              "caveat": "Absent from frozen snapshot; check current public table before submission."}
++    hours, shard_counts = {}, Counter()
++    for r in reports:
++        arm = r["manifest"].get("arm")
++        if not arm:
++            continue
++        hours[arm] = hours.get(arm, 0.0) + r["metrics"]["logged_core_hours"]
++        shard_counts[arm] += 1
++    result["yield_by_arm"] = {
++        arm: {"unique_missing_gap_sizes": len(by_arm.get(arm, ())),
++              "logged_core_hours": h, "shards": shard_counts[arm],
++              "new_sizes_per_logged_core_hour": len(by_arm.get(arm, ())) / h if h > 0 else None}
++        for arm, h in sorted(hours.items())
++    }
 +    write_json(directory / "frontier-summary.json", result)
 +    return result
 +
@@ -78,11 +134,20 @@
  def aggregate(input_dir, output_dir):
      """Merge per-job directories without treating duplicate artifacts as finds."""
      input_dir, output_dir = Path(input_dir).resolve(), Path(output_dir).resolve()
-@@ -359,6 +383,7 @@
+@@ -331,7 +368,7 @@
+         provenance = {"directory": str(Path(report["directory"]).relative_to(input_dir)),
+                       "run_id": str(manifest.get("run_id", "")),
+                       "shard": str(manifest.get("shard", "")), "arm": manifest.get("arm"),
+-                      "variant": manifest.get("variant"), "files": report["files"]}
++                      "variant": manifest.get("variant"), "search_policy": manifest.get("search_policy"), "files": report["files"]}
+         for row in report["candidates"]:
+             k = key(row)
+             if k not in merged:
+@@ -359,6 +396,7 @@
                "error_count": sum(r["error_count"] for r in reports)}
      output_dir.mkdir(parents=True, exist_ok=True)
      write_exports(output_dir, candidates)
-+    result["frontier"] = write_frontier_exports(output_dir, candidates)
++    result["frontier"] = write_frontier_exports(output_dir, candidates, reports)
      write_json(output_dir / "blitz-aggregate.json", result)
      text = (f"artifacts: {len(reports)}\nunique candidates: {len(candidates)}\n"
              + f"ready record candidates: {result['ready_record_candidates']}\n"

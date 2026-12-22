@@ -20,15 +20,15 @@ class OneWaveTests(unittest.TestCase):
         small = blitz_plan.matrix(19)
         expected = [dict(r) for r in old["include"][:19]]
         if not os.getenv("HUNTER_CONTINUE"):
-            for i, arm in {5: "11657.210", 6: "16001.30030",
-                           15: "11657.210", 16: "16001.30030"}.items():
+            for i, arm in {5: "20011.30030", 6: "16001.2310",
+                           15: "20011.30030", 16: "24001.30030"}.items():
                 expected[i]["arm"] = arm
         self.assertEqual(small["include"], expected)
         counts = collections.Counter(r["arm"] for r in small["include"])
         self.assertEqual(counts, {"6007.2310": 8, "8009.2310": 7, "6007.210": 4}
                          if os.getenv("HUNTER_CONTINUE") else
                          {"6007.2310": 6, "8009.2310": 5, "6007.210": 4,
-                          "11657.210": 2, "16001.30030": 2})
+                          "20011.30030": 2, "16001.2310": 1, "24001.30030": 1})
         self.assertEqual(collections.Counter(r["variant"] for r in small["include"]),
                          {"baseline": 15, "half-cutoff": 4})
         with self.assertRaises(ValueError):
@@ -37,7 +37,7 @@ class OneWaveTests(unittest.TestCase):
     def test_frontier_families_config_and_native_shallow_smoke(self):
         import blitz_campaign
         root = Path(__file__).resolve().parent
-        for shard, arm in [(5, "11657.210"), (6, "16001.30030")]:
+        for shard, arm in [(5, "20011.30030"), (6, "16001.2310"), (16, "24001.30030")]:
             with self.subTest(arm=arm):
                 cfg = blitz_campaign.make_config({
                     "GITHUB_RUN_ID": "50927138054", "HUNTER_SHARD": str(shard),
@@ -56,6 +56,29 @@ class OneWaveTests(unittest.TestCase):
                         str(root / "records.txt")], env=env, text=True, timeout=90, cwd=root)
                     self.assertIn(f"P={cfg['P']}\td={cfg['d']}", text)
                     self.assertIn("engine=praetor", text)
+
+    def test_policy_keeps_frozen_records_unchanged_and_ignores_controls(self):
+        import blitz_campaign
+        import blitz_report
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            frozen = root / "records.txt"
+            frozen.write_text("".join(f"{2*i} 15.0000 real\n" for i in range(1, 100_001)))
+            original = frozen.read_bytes()
+            manifest = {"raw_record_table_sha256": blitz_report.sha256(frozen)}
+            blitz_campaign.prepare_discovery_policy({"arm": "6007.2310"}, root, manifest)
+            self.assertNotIn("search_policy", manifest)
+            self.assertFalse((root / "learning").exists())
+            blitz_campaign.prepare_discovery_policy({"arm": "20011.30030"}, root, manifest)
+            policy = root / "learning/known-records.txt"
+            self.assertEqual(frozen.read_bytes(), original)
+            rows = policy.read_text().splitlines()
+            self.assertEqual(len(rows), 100_000)
+            self.assertEqual(rows[0], "2 100.0000 policy-existing")
+            self.assertEqual(rows[-1], "200000 100.0000 policy-existing")
+            self.assertEqual(manifest["search_policy"]["policy_sha256"], blitz_report.sha256(policy))
+            with self.assertRaises(ValueError):
+                blitz_campaign.prepare_discovery_policy({"arm": "20011.30030"}, root, manifest)
 
     def test_new_gap_exports_only_verified_absent_sizes(self):
         import blitz_report

@@ -31,8 +31,8 @@ def matrix(shards=100):
     # Bounded frontier pilot: preserve 15 controls and the four half-cutoff
     # lanes. Only the standard 19-shard wave changes.
     if shards == 19 and not os.getenv("HUNTER_CONTINUE"):
-        for i, arm in {5: "11657.210", 6: "16001.30030",
-                       15: "11657.210", 16: "16001.30030"}.items():
+        for i, arm in {5: "20011.30030", 6: "16001.2310",
+                       15: "20011.30030", 16: "24001.30030"}.items():
             rows[i]["arm"] = arm
     return {"include": rows}
 
@@ -83,7 +83,7 @@ def prepare(source=None, shards=100):
         hunter_binary_sha256=hashlib.sha256((ROOT / "hunter").read_bytes()).hexdigest()
         if (ROOT / "hunter").exists() else None,
         matrix=declared_matrix, search_seconds=16464 if os.getenv("HUNTER_CONTINUE") else 18000, job_seconds=60,
-        objective="record-table improvements and first discoveries; frontier pilot 11657.210 / 16001.30030; measured tails at merit 20/25/29/30",
+        objective="record-table improvements and first discoveries; missing-gap-only pilot 16001.2310 / 20011.30030 / 24001.30030; measured tails at merit 20/25/29/30",
         experiment=f'{sum(r["variant"] == "half-cutoff" for r in declared_matrix["include"])} half-cutoff shards; unproven yield hypothesis',
     )
     (ROOT / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
