@@ -64,7 +64,7 @@ class TestMechs(unittest.TestCase):
                     dest.mkdir(parents=True)
                     lanes=[s.lane(i,0,2)]
                     hits=[] if i!=0 else [dict(gap=110000,merit=26.,expression="test",old=20.,
-                                              status="verified",p=3853,d=210)]
+                                              status="verified",p=16001,d=30030)]
                     s.dump(dest/"report.json",dict(shard=i,epoch=1,seconds=s.SECONDS,cores=4,run="42",
                         finished=True,snapshot="abc",lanes=lanes,hits=hits))
                 with patch("sprint.fetch",return_value={110000:20}):
