@@ -52,7 +52,7 @@ def lane(shard, core, number):
             anchor += next(x for x in range(1,d) if math.gcd((anchor+x)%d,d)==1)
             phase=anchor%d
         width=1_000_000_000_000
-        low=anchor+100_000_000+((number-1)*4+core)*width
+        low=anchor+100_000_000+((number-1)*44+(shard-8)*4+core)*width
         return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+width,core=core,anchor=anchor)
     raise ValueError("unknown role")
 
