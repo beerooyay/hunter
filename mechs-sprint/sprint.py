@@ -42,7 +42,8 @@ def lane(shard, core, number):
     role,p,d,phase=PLAN[shard]
     if p==16001:
         width=20_000_000
-        low=4_000_000+(((number-1)*19+shard)*4+core)*width
+        slot=width+2*d
+        low=4_000_000+(((number-1)*19+shard)*4+core)*slot
         low += (phase-low)%d
         return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+width,core=core)
     if role=="merit":
