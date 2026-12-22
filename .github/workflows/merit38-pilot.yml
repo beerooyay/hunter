@@ -53,6 +53,16 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y libgmp-dev
           fi
+          # Keep every completed gap and all batch counters. Avoid multi-gigabyte
+          # logs of pruned intervals on full-length runners.
+          python3 - <<'PY'
+          from pathlib import Path
+          p=Path('research/merit38-pilot/mech.cpp')
+          s=p.read_text()
+          needle="rows<<P<<','<<d"
+          assert s.count(needle)==1
+          p.write_text(s.replace(needle,'if(status=="complete") '+needle))
+          PY
           g++ -std=c++17 -O3 -march=native research/merit38-pilot/mech.cpp -lgmpxx -lgmp -o tail38
           g++ -std=c++17 -O3 -fopenmp -Iresearch/merit38-pilot mechs-sprint/mechs.cpp -lgmpxx -lgmp -o verify38
           for policy in tail count38; do
@@ -72,7 +82,7 @@ jobs:
           # Four logical cores when provided by the standard runner.
           count=$(nproc)
           if [ "$count" -gt 4 ]; then count=4; fi
-          namespace=$((12000000000000000 + (GITHUB_RUN_ID % 100000)*80000000000 + SHARD*4000000000000))
+          namespace=$((120000000000000000 + (GITHUB_RUN_ID % 100000)*80000000000 + SHARD*4000000000000))
           for ((i=0;i<count;i++)); do
             m=$((namespace+i*1000000000000))
             seed=$((GITHUB_RUN_ID+SHARD*100000+i))
@@ -103,7 +113,7 @@ jobs:
               complete.sort(key=lambda r:float(r['merit']),reverse=True)
               cpu=sum(float(r['cpu_s']) for r in batches)
               mass=sum(float(r['retained_mass'].split(';')[-1]) for r in batches)
-              out={'lane':f.stem,'cpu_s':cpu,'screened':sum(int(r['screened']) for r in batches),'tested':len(rows),'completed':len(complete),'prps':sum(int(r['actual_PRPs']) for r in rows),'best_merit':float(complete[0]['merit']) if complete else None,'modeled_retained_F40':mass,'modeled_F40_per_cpu_hour':mass*3600/cpu if cpu else None,'hits_30':sum(float(r['merit'])>=30 for r in complete),'hits_40':sum(float(r['merit'])>=40 for r in complete)}
+              out={'lane':f.stem,'cpu_s':cpu,'screened':sum(int(r['screened']) for r in batches),'tested':sum(int(r['tested']) for r in batches),'completed':len(complete),'prps':sum(int(r['prp']) for r in batches),'best_merit':float(complete[0]['merit']) if complete else None,'modeled_retained_F40':mass,'modeled_F40_per_cpu_hour':mass*3600/cpu if cpu else None,'hits_30':sum(float(r['merit'])>=30 for r in complete),'hits_40':sum(float(r['merit'])>=40 for r in complete)}
               summaries.append(out)
               for r in complete[:3]+[r for r in complete if float(r['merit'])>=25]:
                   key=(r['P'],r['d'],r['m'],r['left'],r['right'])
@@ -119,20 +129,6 @@ jobs:
           report={'lanes':summaries,'checks':checks,'note':'count38 omits exact shallow score; deep selection and pruning are identical; F40 is a model, not an observed hit rate. GMP probable-prime checks, not certificates.'}
           (base/'summary.json').write_text(json.dumps(report,indent=2))
           print(json.dumps(report,indent=2))
-          # Retain exact high-merit rows, all lane leaders, and aggregate batch telemetry.
-          for f in sorted(base.glob('lane-*.csv')):
-              with f.open() as src:
-                  reader=csv.DictReader(src)
-                  fields=reader.fieldnames
-                  high=[]
-                  for row in reader:
-                      if row.get('status')=='complete' and float(row['merit'])>=25:
-                          high.append(row)
-              with f.with_suffix('.high.csv').open('w') as out:
-                  w=csv.DictWriter(out,fieldnames=fields)
-                  w.writeheader()
-                  w.writerows(high)
-              f.unlink()
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as g:
               g.write('## 40 pilot\n\n| lane | cpu s | screened | best merit | modeled F40 / CPU hour | hits >=40 |\n|---|---:|---:|---:|---:|---:|\n')
               for x in summaries:g.write(f"| {x['lane']} | {x['cpu_s']:.1f} | {x['screened']} | {x['best_merit']} | {x['modeled_F40_per_cpu_hour']} | {x['hits_40']} |\n")
