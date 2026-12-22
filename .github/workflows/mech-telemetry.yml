@@ -3,13 +3,42 @@ run-name: "Mechs · telemetry-enabled 19-worker pilot"
 on:
   push:
     branches: [research/mech-command-center]
-    paths: [command-center/launch.marker]
+    paths: [command-center/launch.marker, command-center/smoke.marker]
 permissions:
   contents: read
 concurrency:
-  group: hunter-merit-blitz
+  group: ${{ github.event.head_commit.message == 'Verify mech telemetry endpoint' && 'mech-telemetry-smoke' || 'hunter-merit-blitz' }}
   cancel-in-progress: false
 jobs:
+  smoke:
+    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.head_commit.message == 'Verify mech telemetry endpoint'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: command-center
+      - name: Check signed telemetry round trip (no hunt)
+        run: |
+          cd command-center
+          python3 -m unittest -v
+          python3 - <<'PY'
+          import os, urllib.request, urllib.error
+          from telemetry import send
+          url="https://erlgyljfsnemmwqkidwx.supabase.co/functions/v1/mech-ingest"
+          try:
+              urllib.request.urlopen(urllib.request.Request(url,data=b'{}',method='POST'),timeout=8)
+              raise SystemExit("Anonymous request unexpectedly accepted")
+          except urllib.error.HTTPError as e:
+              assert e.code in (401,403), e.code
+          payload=dict(run_id=os.environ['GITHUB_RUN_ID'],attempt=os.environ['GITHUB_RUN_ATTEMPT'],shard='999',seq=0,elapsed_s=0,phase='finished',finished=True,lanes=[],verified=[],pending=[])
+          send(payload,url)
+          print("Signed telemetry accepted; anonymous request denied")
+          PY
   build:
     name: Test mechs and freeze one record table
     if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.repository.private == false && github.event.head_commit.message == 'Launch telemetry pilot reservation 90001'
@@ -86,7 +115,7 @@ jobs:
         env:
           STARTS_AT: ${{ needs.build.outputs.starts_at }}
           MECH_ID: ${{ matrix.shard }}
-          MECH_TELEMETRY_URL: ${{ vars.MECH_TELEMETRY_URL }}
+          MECH_TELEMETRY_URL: https://erlgyljfsnemmwqkidwx.supabase.co/functions/v1/mech-ingest
         run: |
           tar -xzf runtime.tar.gz
           nice -n 19 ionice -c 3 python3 -u telemetry.py --shard "$MECH_ID" > telemetry.log 2>&1 &
