@@ -29,13 +29,13 @@ class TestStudy(unittest.TestCase):
 
     def test_raw_rows(self):
         a=s.lane(0,0,22)
-        m=a["start"]+(a["phase"]-a["start"])%210
+        m=a["start"]+(a["phase"]-a["start"])%a["d"]
         with tempfile.TemporaryDirectory() as td:
             path=Path(td)/"0.csv"
             path.write_text("P,d,m,left,right,gap,merit,status,actual_PRPs,rate,elapsed_ms\n"
-                            f"3853,210,{m},-1,-1,-1,-1,partial,2,0.02,1\n"
-                            f"3853,210,{m+210},40000,70000,110000,29.7,complete,5,0.01,5\n"
-                            f"3853,210,{m+420},-1,-1,-1,-1,interrupted,8,0.01,608000\n")
+                            f"{a['p']},{a['d']},{m},-1,-1,-1,-1,partial,2,0.02,1\n"
+                            f"{a['p']},{a['d']},{m+a['d']},40000,70000,110000,29.7,complete,5,0.01,5\n"
+                            f"{a['p']},{a['d']},{m+2*a['d']},-1,-1,-1,-1,interrupted,8,0.01,608000\n")
             metrics,hits=s.read_results(path,a,{})
             self.assertEqual((metrics["tested"],metrics["completed"],metrics["prps"]),(3,1,15))
             self.assertEqual((len(hits),hits[0]["core"],hits[0]["row"]),(1,0,2))
@@ -91,10 +91,10 @@ class TestStudy(unittest.TestCase):
                 self.assertFalse(json.loads(Path("paper/pilot.json").read_text())["live_comparison"])
                 with open("paper/lanes.csv") as f:
                     rows=list(csv.DictReader(f))
-                self.assertEqual(len(rows),61)
+                self.assertEqual(len(rows),52)
                 with open("paper/audit-sample.csv") as f:
                     sample=list(csv.DictReader(f))
-                self.assertEqual(len(sample),33*32+28*8)
+                self.assertEqual(len(sample),8*32+44*8)
                 self.assertEqual(len(set(x["m"] for x in sample)),len(sample))
                 self.assertTrue(all(0<float(x["inclusion"])<=1 for x in sample))
                 self.assertEqual(sum(float(x["allocated_s"]) for x in rows),19*4*s.SECONDS)
