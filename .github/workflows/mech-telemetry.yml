@@ -1,0 +1,159 @@
+name: Mechs telemetry prototype
+run-name: "Mechs · telemetry-enabled 19-worker pilot"
+on:
+  push:
+    branches: [research/mech-command-center]
+    paths: [command-center/launch.marker]
+permissions:
+  contents: read
+concurrency:
+  group: hunter-merit-blitz
+  cancel-in-progress: false
+jobs:
+  build:
+    name: Test mechs and freeze one record table
+    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.repository.private == false && github.event.head_commit.message == 'Launch telemetry pilot reservation 90001'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      starts_at: ${{ steps.plan.outputs.starts_at }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            mechs-sprint
+            command-center
+      - uses: actions/checkout@v4
+        with:
+          ref: 30eddc16e0b77dac8a6995f2322803c28bcad5b5
+          path: farm
+          sparse-checkout: research/mech-v8
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: cee4bd9775e404620180045053fc874416a2bcb0
+          path: pinned
+          sparse-checkout: blitz
+          persist-credentials: false
+      - name: Build pinned MECH engine and sprint policy
+        working-directory: mechs-sprint
+        run: |
+          set -eu
+          if ! dpkg -s libgmp-dev >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libgmp-dev
+          fi
+          cp ../farm/research/mech-v8/mech.cpp .
+          cp ../pinned/blitz/known-results.tsv .
+          g++ -std=c++17 -O3 -fopenmp mechs.cpp -lgmpxx -lgmp -o mechs
+          g++ -std=c++17 -O3 mech.cpp -lgmpxx -lgmp -o tail
+          python3 -m unittest -v test_sprint test_study
+          env GITHUB_RUN_NUMBER=90001 python3 sprint.py freeze
+          cp ../command-center/telemetry.py .
+          tar -czf ../runtime.tar.gz mechs tail telemetry.py sprint.py usage.py study.py manifest.json records.txt \
+            public-start.txt known-results.tsv mech.cpp mechs.cpp STUDY.md test_sprint.py test_study.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mech-runtime
+          path: runtime.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+      - name: Set one shared 600-second search window
+        working-directory: mechs-sprint
+        id: plan
+        run: |
+          echo "matrix=$(python3 -c 'import json,sprint;print(json.dumps(sprint.matrix()))')" >> "$GITHUB_OUTPUT"
+          echo "starts_at=$(( $(date -u +%s) + 90 ))" >> "$GITHUB_OUTPUT"
+  mechs:
+    permissions:
+      contents: read
+      id-token: write
+    needs: build
+    name: "mech ${{ matrix.shard }} · ${{ matrix.role }} · ${{ matrix.p }}#"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 19
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mech-runtime
+      - name: Search to shared deadline, then independently verify surviving candidates
+        env:
+          STARTS_AT: ${{ needs.build.outputs.starts_at }}
+          MECH_ID: ${{ matrix.shard }}
+          MECH_TELEMETRY_URL: ${{ vars.MECH_TELEMETRY_URL }}
+        run: |
+          tar -xzf runtime.tar.gz
+          nice -n 19 ionice -c 3 python3 -u telemetry.py --shard "$MECH_ID" > telemetry.log 2>&1 &
+          sidecar=$!
+          rc=0
+          python3 -u sprint.py run "$MECH_ID" || rc=$?
+          touch .telemetry-stop
+          wait "$sidecar" || true
+          mkdir -p results
+          cp telemetry.log results/
+          exit "$rc"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-result-${{ matrix.shard }}
+          path: results/
+          retention-days: 7
+          if-no-files-found: error
+  collect:
+    if: always() && needs.build.result == 'success'
+    needs: [build, mechs]
+    name: Recheck records against the live list and deduplicate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mech-runtime
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mech-result-*
+          path: shards
+      - name: Calculate per-family results and export submissions
+        env:
+          STARTS_AT: ${{ needs.build.outputs.starts_at }}
+        run: |
+          tar -xzf runtime.tar.gz
+          python3 -u sprint.py collect
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-aggregate
+          path: aggregate/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Audit the pilot after search and verification
+        if: always()
+        env:
+          STARTS_AT: ${{ needs.build.outputs.starts_at }}
+        run: python3 study.py
+      - name: Preserve raw and derived data even on partial runs
+        if: always()
+        run: |
+          find shards aggregate paper runtime.tar.gz -type f -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
+      - name: Save reproducible research bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: mech-study-${{ github.run_id }}
+          path: |
+            runtime.tar.gz
+            shards/
+            aggregate/
+            paper/
+            STUDY.md
+            SHA256SUMS
+          if-no-files-found: error
+          retention-days: 90
+
