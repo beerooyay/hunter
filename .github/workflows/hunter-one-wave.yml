@@ -1,8 +1,8 @@
 name: Mechs
-run-name: "Mechs · 19 workers · 10 minute research pilot"
+run-name: "Mechs · 19 workers · 60 minute · 10 farm / 5 discovery / 4 historic merit"
 on:
   push:
-    branches: [cloud/one-wave-launch-20261130]
+    branches: [research/mechs-sprint-60m-20261222]
     paths: [.github/workflows/hunter-one-wave.yml]
 permissions:
   contents: read
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   build:
     name: Test mechs and freeze one record table
-    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.repository.private == false && github.event.before == '1e2aec94aca950bf65cd5b01d407d3a7edd6c302'
+    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.repository.private == false
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     outputs:
@@ -46,18 +46,19 @@ jobs:
           cp ../farm/research/mech-v8/mech.cpp .
           cp ../pinned/blitz/known-results.tsv .
           g++ -std=c++17 -O3 -fopenmp mechs.cpp -lgmpxx -lgmp -o mechs
-          g++ -std=c++17 -O3 mech.cpp -lgmpxx -lgmp -o tail
+          g++ -std=c++17 -O3 tail38.cpp -lgmpxx -lgmp -o tail
           python3 -m unittest -v test_sprint test_study
+          ./tail 337 210 6213745659191 2 32 .125 10000 100000 /tmp/historic-smoke.csv 1 .02 20,30,40 count38 12345 1 61 3000000 1 1 10000
           python3 sprint.py freeze
           tar -czf ../runtime.tar.gz mechs tail sprint.py usage.py study.py manifest.json records.txt \
-            public-start.txt known-results.tsv mech.cpp mechs.cpp STUDY.md test_sprint.py test_study.py
+            public-start.txt known-results.tsv mech.cpp mechs.cpp tail38.cpp STUDY.md test_sprint.py test_study.py
       - uses: actions/upload-artifact@v4
         with:
           name: mech-runtime
           path: runtime.tar.gz
           if-no-files-found: error
           retention-days: 3
-      - name: Set one shared 600-second search window
+      - name: Set one shared 3600-second search window
         working-directory: mechs-sprint
         id: plan
         run: |
@@ -67,7 +68,7 @@ jobs:
     needs: build
     name: "mech ${{ matrix.shard }} · ${{ matrix.role }} · ${{ matrix.p }}#"
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       max-parallel: 19

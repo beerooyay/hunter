@@ -69,7 +69,7 @@ int sprint(int argc,char**argv){
  U start=stoull(argv[4]),stop=stoull(argv[5]);
  double seconds=stod(argv[6]); int nt=stoi(argv[7]); string mode=argv[8];
  bool discovery=mode=="new";
- if((!discovery&&mode!="volume")||nt<1||nt>4||seconds<=0||seconds>600||
+ if((!discovery&&mode!="volume")||nt<1||nt>4||seconds<=0||seconds>3600||
     start>=stop||phase<=0||phase>=d||gcd(phase,d)!=1)throw runtime_error("bad lane");
  signal(SIGTERM,stop_signal);signal(SIGINT,stop_signal);
  end_at=Clock::now()+chrono::milliseconds((long long)(seconds*1000));

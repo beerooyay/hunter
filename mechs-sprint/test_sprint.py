@@ -6,10 +6,10 @@ import sprint as s
 class TestMechs(unittest.TestCase):
     def test_fleet(self):
         self.assertEqual(len(s.PLAN),19)
-        self.assertEqual(sum(t[0]=='new' for t in s.PLAN),4)
-        self.assertEqual(sum(t[0]=='merit' for t in s.PLAN),2)
-        self.assertEqual(sum(t[1]==20011 for t in s.PLAN),3)
-        self.assertEqual(s.SECONDS,600)
+        self.assertEqual(sum(t[0]=='new' for t in s.PLAN),5)
+        self.assertEqual(sum(t[0]=='merit' for t in s.PLAN),4)
+        self.assertEqual(sum(t[1]==11657 for t in s.PLAN),3)
+        self.assertEqual(s.SECONDS,3600)
 
     def test_reservations(self):
         ranges=[]
@@ -19,15 +19,16 @@ class TestMechs(unittest.TestCase):
                     a=s.lane(shard,core,n)
                     self.assertEqual(math.gcd(a['phase'],a['d']),1)
                     self.assertLess(a["stop"],2**64)
-                    if a['p']==1439:
-                        p=math.prod(k for k in range(2,1440) if all(k%j for j in range(2,math.isqrt(k)+1)))
-                        self.assertEqual(a['phase']*(p//2310)%2310,643)
-                    ranges.append((a['start'],a['stop']))
-                    cmd=s.command(a,600,4,"test.csv")
+                    if a['role']=='merit':
+                        self.assertEqual(a['phase'],a['anchor']%a['d'])
+                        self.assertGreater(a['start'],a['anchor'])
+                    ranges.append((a['p'],a['d'],a['phase'],a['start'],a['stop']))
+                    cmd=s.command(a,3600,4,"test.csv")
                     if cmd[0]=="./tail":
-                        self.assertLess((int(cmd[4])*int(cmd[5])*int(cmd[19])+2)*int(cmd[2]),s.WIDTH)
+                        self.assertLess((int(cmd[4])*int(cmd[5])*int(cmd[19])+1)*int(cmd[2]),a['stop']-a['start'])
         ranges.sort()
-        for left,right in zip(ranges,ranges[1:]):self.assertLessEqual(left[1],right[0])
+        for left,right in zip(ranges,ranges[1:]):
+            if left[:3]==right[:3]:self.assertLessEqual(left[4],right[3])
         with self.assertRaises(ValueError):s.lane(19,0,1)
 
     def test_table_guard(self):
@@ -63,7 +64,7 @@ class TestMechs(unittest.TestCase):
                     lanes=[s.lane(i,0,2)]
                     hits=[] if i!=0 else [dict(gap=110000,merit=26.,expression="test",old=20.,
                                               status="verified",p=3853,d=210)]
-                    s.dump(dest/"report.json",dict(shard=i,epoch=1,seconds=600,cores=4,run="42",
+                    s.dump(dest/"report.json",dict(shard=i,epoch=1,seconds=s.SECONDS,cores=4,run="42",
                         finished=True,snapshot="abc",lanes=lanes,hits=hits))
                 with patch("sprint.fetch",return_value={110000:20}):
                     s.collect(cfg,1)

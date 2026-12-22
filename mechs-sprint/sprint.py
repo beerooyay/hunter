@@ -1,28 +1,49 @@
-"""One 19-mech benchmark. Search for 600 seconds, then independently check candidates."""
+"""One 19-mech benchmark. Search for 3600 seconds, then independently check candidates."""
 from pathlib import Path
 import usage
 import csv, hashlib, json, math, os, resource, subprocess, sys, time, urllib.request
 
-SECONDS = 600
+SECONDS = 3600
 URL = "https://primegaps.cloudygo.com/merits.txt"
-PLAN = ([("volume",3853,210,31)]*7 + [("volume",3821,210,101)]*2
-        + [("volume",3853,2310,79)]*2 + [("control",3853,2310,79)]*2
-        + [("new",20011,210,1)]*3 + [("new",18013,210,13)]
-        + [("merit",503,210,151),("merit",421,210,73)])
+# 10 record farms, 5 gap-discovery specialists, 4 historic 40+ specialists.
+PLAN = [
+    ("volume",3853,210,31), ("control",3853,2310,79),
+    ("control",3853,2310,79), ("control",3853,2310,79),
+    ("volume",6007,210,31), ("volume",6007,210,17),
+    ("volume",6007,2310,79), ("volume",6007,2310,151),
+    ("volume",8009,2310,79), ("volume",8009,2310,151),
+    ("new",11657,210,197), ("new",11657,210,11),
+    ("new",11657,210,149), ("new",16001,30030,19181),
+    ("new",16001,30030,28199),
+    ("merit",337,210,61), ("merit",1439,2310,53),
+    ("merit",1439,2310,359), ("merit",1439,2310,1993)]
+# Multipliers from published merit >=40 records. Use their actual m mod d,
+# not the residue of the primorial center. Never recheck the known record.
+ANCHORS = {
+ 15:[6213645659191,363988776293,6213645659191,363988776293],
+ 16:[17440361647223,17325055497313,17546437666213,25769303913071],
+ 17:[201504264571199,201151426732139,201261502249139,25394073504871],
+ 18:[1223553299725363,1028561919506207,441041839285477,17440361647223]}
 WIDTH = 500_000_000_000
 def lane(shard, core, number):
     if not (0<=shard<19 and 0<=core<4 and 0<number<100000):
         raise ValueError("invalid reservation")
     role,p,d,phase=PLAN[shard]
-    if shard==18 and core>=2:
-        p,d,phase=1439,2310,317  # m * (1439#/2310) == 643 (mod 2310)
+    if role=="merit":
+        anchor=ANCHORS[shard][core]
+        phase=anchor%d
+        # Unique run-number slots, with separate slots for repeated anchors.
+        width=50_000_000_000 if p==1439 else 20_000_000_000
+        offset=0
+        if shard==15 and core>=2:offset=1
+        if shard==18 and core==3:offset=1
+        low=anchor+100_000_000+((number-1)*2+offset)*width
+        return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+width,core=core,anchor=anchor)
     low=10_000_000_000_000_000_000+(number*80+4*shard+core)*WIDTH
-    if p==1439:
-        low=100_000_000_000_000_000+(number*2+core)*WIDTH
     return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+WIDTH,core=core)
 
 def matrix():
-    return {"include":[dict(shard=i,role=a[0],p=a[1] if i!=18 else "421+1439") for i,a in enumerate(PLAN)]}
+    return {"include":[dict(shard=i,role=a[0],p=a[1]) for i,a in enumerate(PLAN)]}
 
 def sha(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -82,7 +103,7 @@ def freeze():
              compiler=subprocess.check_output(["g++","--version"],text=True).splitlines()[0],
              gmp=gmp_version(),
              files={p:sha(p) for p in ("records.txt","mechs","tail","sprint.py","usage.py",
-                "study.py","public-start.txt","known-results.tsv","mech.cpp","mechs.cpp")},
+                "study.py","public-start.txt","known-results.tsv","mech.cpp","mechs.cpp","tail38.cpp")},
              seconds=SECONDS,matrix=matrix(),frozen=time.time())
     read_table(Path("records.txt").read_bytes())
     dump("manifest.json",cfg)
@@ -96,7 +117,7 @@ def command(a,seconds,cores,out):
         n,exp=(128,128) if high else (50,1)
         batches=min(100000,(hi-lo-2*d)//(n*exp*d))
         return list(map(str,["./tail",p,d,lo,batches,n,.125,10000,100000 if high else 1000000,
-            out,seconds,.02,"20,30,40" if high else "18,25","guard30" if high else "ordinary",
+            out,seconds,.02,"20,30,40" if high else "18,25","count38" if high else "ordinary",
             31000+a["core"],1,phase,3000000 if high else 1000000,1,exp,10000]))
     return list(map(str,["./mechs",p,d,phase,lo,hi,seconds,cores if role=="new" else 1,
                          role,"records.txt",out]))
@@ -158,9 +179,9 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
     dump(report,rep)
     if time.time()<epoch:time.sleep(epoch-time.time())
     start=time.time()
-    if start-epoch>15:raise RuntimeError("late worker, no second wave")
+    if start-epoch>120:raise RuntimeError("late worker, no second wave")
     rep["start"]=start
-    deadline=time.monotonic()+seconds-(start-epoch)
+    deadline=time.monotonic()+seconds
     threads=[];t0=cpu()
     try:
         for a in lanes:
@@ -171,7 +192,7 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
                 threads.append(subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT))
         dump(report,rep)
         while time.monotonic()<deadline:
-            if any(usage.reap(p,a) for p,a in zip(threads,lanes)):break
+            if all([usage.reap(p,a) for p,a in zip(threads,lanes)]):break
             time.sleep(min(.2,max(0,deadline-time.monotonic())))
     finally:
         rep["stop"]=time.time()
@@ -186,7 +207,7 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
         stats,hits=read_results(out/(str(a["core"])+".csv"),a,records)
         a["metrics"]=stats
         rep["hits"].extend(hits)
-    rep["finished"]=(all(p.returncode==0 for p in threads) and rep["stop"]>=epoch+seconds-.2)
+    rep["finished"]=(all(p.returncode==0 for p in threads) and rep["stop"]>=start+seconds-2)
     dump(report,rep)
     print("Search finished",json.dumps(rep),flush=True)
     limit=time.monotonic()+900

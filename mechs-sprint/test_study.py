@@ -62,7 +62,7 @@ class TestStudy(unittest.TestCase):
             for name in ("public-start.txt","records.txt"):
                 s.write_table(name,table)
             digest=s.sha("records.txt")
-            cfg=dict(schema=1,revision="rev",run="111",number=23,seconds=600,
+            cfg=dict(schema=1,revision="rev",run="111",number=23,seconds=s.SECONDS,
                      files={"records.txt":digest})
             s.dump("manifest.json",cfg)
             for i,(role,*_) in enumerate(s.PLAN):
@@ -82,8 +82,8 @@ class TestStudy(unittest.TestCase):
                     else:
                         (folder/f"{c}.csv.batches").write_text("screened,deep_screened,tested,prp,verify_prp,proxy_screened\n8,0,0,0,0,8\n")
                     lanes.append(a)
-                s.dump(folder/"report.json",dict(run="111",shard=i,epoch=10,start=10,stop=610,
-                       drained=611,snapshot=digest,seconds=600,cores=4,lanes=lanes,hits=[],
+                s.dump(folder/"report.json",dict(run="111",shard=i,epoch=10,start=10,stop=10+s.SECONDS,
+                       drained=11+s.SECONDS,snapshot=digest,seconds=s.SECONDS,cores=4,lanes=lanes,hits=[],
                        codes=[0]*len(lanes),search_cpu_seconds=len(lanes)*1.5,
                        verification_cpu_seconds=0,finished=True,host=dict(cpu="test")))
             with patch("sprint.read_table",return_value=table):
@@ -91,14 +91,14 @@ class TestStudy(unittest.TestCase):
                 self.assertFalse(json.loads(Path("paper/pilot.json").read_text())["live_comparison"])
                 with open("paper/lanes.csv") as f:
                     rows=list(csv.DictReader(f))
-                self.assertEqual(len(rows),64)
+                self.assertEqual(len(rows),61)
                 with open("paper/audit-sample.csv") as f:
                     sample=list(csv.DictReader(f))
-                self.assertEqual(len(sample),48*32+16*8)
+                self.assertEqual(len(sample),33*32+28*8)
                 self.assertEqual(len(set(x["m"] for x in sample)),len(sample))
                 self.assertTrue(all(0<float(x["inclusion"])<=1 for x in sample))
-                self.assertEqual(sum(float(x["allocated_s"]) for x in rows),19*4*600)
-                self.assertEqual(len(set(x["family"] for x in rows)),9)
+                self.assertEqual(sum(float(x["allocated_s"]) for x in rows),19*4*s.SECONDS)
+                self.assertEqual(len(set(x["family"] for x in rows)),len(set(f"{a[0]} {a[1]}#/{a[2]}" for a in s.PLAN)))
                 self.assertEqual(sum(int(x["tested"]) for x in rows),0)
                 path=Path("shards/0/report.json")
                 path.write_text(path.read_text().replace(digest,"foreign"))
