@@ -9,7 +9,7 @@ class Tail:
         try:
             with path.open('rb') as f:
                 f.seek(self.offset); start=self.offset
-                while f.tell()-start<2_000_000 and time.monotonic()<deadline:
+                while f.tell()-start<16_000_000 and time.monotonic()<deadline:
                     line=f.readline(65536)
                     if not line or not line.endswith(b'\n'):break
                     try:
@@ -35,16 +35,17 @@ class Tail:
             self.best=m;self.bestrow={k:r[k] for k in ('P','d','m','left','right','gap','merit')}
 
 def snapshot(root,tails,started,shard,seq,final,records=None):
-    deadline=time.monotonic()+.5
     try:rep=json.loads((root/'report.json').read_text())
     except (FileNotFoundError,ValueError):rep={}
     meta={str(x['core']):x for x in rep.get('lanes',[])}
     lanes=[]
     for p in sorted(root.glob('*.csv')):
-        t=tails.setdefault(str(p),Tail(records));t.poll(p,deadline)
-        batch=pathlib.Path(str(p)+'.batches');b=tails.setdefault(str(batch),Tail());b.poll(batch,deadline)
+        t=tails.setdefault(str(p),Tail(records));t.poll(p,time.monotonic()+(4 if final else .3))
+        batch=pathlib.Path(str(p)+'.batches');b=tails.setdefault(str(batch),Tail());b.poll(batch,time.monotonic()+(2 if final else .15))
         a=meta.get(p.stem,{})
-        lanes.append(dict(lane=p.stem,p=a.get('p'),d=a.get('d'),role=a.get('role'),tested=t.tested,completed=t.completed,prps=t.prps,best=t.best,high38=t.high,screened=b.screened if b.header else None,cpu_s=b.cpu if b.header else None,modeled_mass=b.mass if b.header else None,model_target=t.target if b.header else None))
+        metrics=a.get('metrics',{})
+        lag=max(0,p.stat().st_size-t.offset)
+        lanes.append(dict(lane=p.stem,p=a.get('p'),d=a.get('d'),role=a.get('role'),tested=metrics.get("tested",t.tested),completed=metrics.get("completed",t.completed),prps=metrics.get("prps",t.prps),best=metrics.get("best",t.best) or None,lag_bytes=lag,high38=t.high,screened=b.screened if b.header else None,cpu_s=b.cpu if b.header else a.get("usage",{}).get("cpu_s"),modeled_mass=b.mass if b.header else None,model_target=t.target if b.header else None))
     hits=[]
     for h in rep.get('hits',[]):
         if h.get('status')=='verified':hits.append({k:str(h[k]) if k=='m' else h[k] for k in ('p','d','m','left','right','gap','merit','status')})
