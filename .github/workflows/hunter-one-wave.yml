@@ -1,237 +1,118 @@
-name: Hunter one-wave benchmark
-run-name: "One Hunter wave · 15 baseline + 4 half-cutoff · one slot reserved"
-
-# Only the direct successor push can resume this cancelled wave. Fresh 19-hunter launch requested December 21, evening wave.
+name: Mechs
+run-name: "Mechs · 19 workers · 10 minute record sprint"
 on:
   push:
-    branches:
-      - cloud/one-wave-launch-20261130
-    paths:
-      - .github/workflows/hunter-one-wave.yml
-  workflow_dispatch:
-    inputs:
-      approved_benchmark:
-        description: "Confirm this one-time benchmark is approved for the GitHub-hosted workload"
-        type: boolean
-        required: true
-        default: false
-
-env:
-  HUNTER_CONTINUE: ${{ github.event.before == '160ff92d5c297a8f2de781a710cf55ed13110ccc' && '49464055978' || '' }}
-
+    branches: [cloud/one-wave-launch-20261130]
+    paths: [.github/workflows/hunter-one-wave.yml]
 permissions:
   contents: read
-
 concurrency:
   group: hunter-merit-blitz
   cancel-in-progress: false
-
 jobs:
-  build-and-validate:
-    name: Build, validate and freeze the campaign
-    if: (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.approved_benchmark == true) || (github.event_name == 'push' && github.ref == 'refs/heads/cloud/one-wave-launch-20261130')
+  build:
+    name: Test mechs and freeze one record table
+    if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter' && github.event.repository.private == false && github.event.before == '0ec9f0671b75d8f6b81956a095bbc2511794606e'
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 12
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
-      starts_at: ${{ steps.clock.outputs.starts_at }}
+      starts_at: ${{ steps.plan.outputs.starts_at }}
     steps:
-      - name: Check out the pinned campaign source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: mechs-sprint
+      - uses: actions/checkout@v4
+        with:
+          ref: 30eddc16e0b77dac8a6995f2322803c28bcad5b5
+          path: farm
+          sparse-checkout: research/mech-v8
+          persist-credentials: false
+      - uses: actions/checkout@v4
         with:
           ref: cee4bd9775e404620180045053fc874416a2bcb0
+          path: pinned
+          sparse-checkout: blitz
           persist-credentials: false
-      - name: Check out the benchmark overlay for this workflow revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: .one-wave-deployment
-          sparse-checkout: one-wave-overlay
-          persist-credentials: false
-      - name: Install only the reviewed benchmark scripts
+      - name: Build pinned MECH engine and sprint policy
+        working-directory: mechs-sprint
         run: |
-          for f in blitz_plan.py blitz_one_wave.py blitz_one_wave_tests.py; do
-            install -m 0644 ".one-wave-deployment/one-wave-overlay/$f" "$f"
-          done
-          git apply .one-wave-deployment/one-wave-overlay/continue.patch
-          cp .one-wave-deployment/one-wave-overlay/continuation.json .
-      - name: Require a fresh run and the public standard-runner repository
-        env:
-          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-        run: |
-          test "$GITHUB_RUN_ATTEMPT" = 1 || { echo 'Start a fresh workflow instead of repeating reserved ranges.'; exit 1; }
-          test "$GITHUB_REPOSITORY" = beerooyay/hunter
-          test "$REPO_VISIBILITY" = public
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y clang libgmp-dev cargo python3-gmpy2
-      - name: Build the pinned Praetor compiler
-        run: |
-          git init /tmp/Praetor
-          git -C /tmp/Praetor remote add origin https://github.com/ceeboozwah/Praetor.git
-          git -C /tmp/Praetor fetch --depth 1 origin e51ddcc577bbb2030c75c0b3bbb2ac2ce85c47cd
-          git -C /tmp/Praetor checkout --detach FETCH_HEAD
-          cargo build --release -p ourc --manifest-path /tmp/Praetor/Cargo.toml
-      - name: Build Hunter
-        env:
-          OURC: /tmp/Praetor/target/release/ourc
-          OUR_RUNTIME: /tmp/Praetor/compiler/runtime
-        run: ./build.sh
-      - name: Gate the fleet on parser, namespace and real native scheduler checks
-        run: |
-          set -o pipefail
-          mkdir -p build/blitz-validation
-          python3 -u blitz_one_wave_tests.py
-          env -u HUNTER_CONTINUE python3 -u blitz_tests.py --native 2>&1 | tee build/blitz-validation/test-output.txt
-      - name: Freeze live records and independently verified local results
-        run: python3 blitz_plan.py --prepare --shards 19
-      - name: Create the predeclared 19-shard matrix
-        id: plan
-        run: python3 blitz_plan.py --matrix --shards 19 --github-output
-      - name: Package the exact tested binary and record snapshot
-        run: tar -czf hunter-blitz-runtime.tar.gz hunter records.txt build-manifest.json
+          set -eu
+          if ! dpkg -s libgmp-dev >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y libgmp-dev
+          fi
+          cp ../farm/research/mech-v8/mech.cpp .
+          cp ../pinned/blitz/known-results.tsv .
+          g++ -std=c++17 -O3 -fopenmp mechs.cpp -lgmpxx -lgmp -o mechs
+          g++ -std=c++17 -O3 mech.cpp -lgmpxx -lgmp -o tail
+          python3 -m unittest -v test_sprint
+          python3 sprint.py freeze
+          tar -czf ../runtime.tar.gz mechs tail sprint.py manifest.json records.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: hunter-blitz-runtime
-          path: hunter-blitz-runtime.tar.gz
-          retention-days: 1
+          name: mech-runtime
+          path: runtime.tar.gz
           if-no-files-found: error
-      - name: Preserve validation evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: hunter-blitz-validation
-          path: |
-            build/blitz-validation/**
-            build/ourc.log
-            build-manifest.json
           retention-days: 3
-          if-no-files-found: warn
-      - name: Set shared UTC kickoff after publishing the runtime
-        id: clock
-        run: echo "starts_at=$(( $(date -u +%s) + 90 ))" >> "$GITHUB_OUTPUT"
-
-  hunt:
-    name: "${{ matrix.arm }} · ${{ matrix.variant }} · shard ${{ matrix.shard }}"
-    needs: build-and-validate
+      - name: Set one shared 600-second search window
+        working-directory: mechs-sprint
+        id: plan
+        run: |
+          echo "matrix=$(python3 -c 'import json,sprint;print(json.dumps(sprint.matrix()))')" >> "$GITHUB_OUTPUT"
+          echo "starts_at=$(( $(date -u +%s) + 90 ))" >> "$GITHUB_OUTPUT"
+  mechs:
+    needs: build
+    name: "mech ${{ matrix.shard }} · ${{ matrix.role }} · ${{ matrix.p }}#"
     runs-on: ubuntu-24.04
-    timeout-minutes: 340
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       max-parallel: 19
-      matrix: ${{ fromJSON(needs.build-and-validate.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
     steps:
-      - name: Check out the pinned campaign source
-        uses: actions/checkout@v4
-        with:
-          ref: cee4bd9775e404620180045053fc874416a2bcb0
-          persist-credentials: false
-      - name: Check out the benchmark overlay for this workflow revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: .one-wave-deployment
-          sparse-checkout: one-wave-overlay
-          persist-credentials: false
-      - name: Install only the reviewed benchmark scripts
-        run: |
-          for f in blitz_plan.py blitz_one_wave.py blitz_one_wave_tests.py; do
-            install -m 0644 ".one-wave-deployment/one-wave-overlay/$f" "$f"
-          done
-          git apply .one-wave-deployment/one-wave-overlay/continue.patch
-          cp .one-wave-deployment/one-wave-overlay/continuation.json .
       - uses: actions/download-artifact@v4
         with:
-          name: hunter-blitz-runtime
-      - name: Unpack the tested binary and shared record snapshot
-        run: |
-          tar -xzf hunter-blitz-runtime.tar.gz
-          chmod +x hunter
-          ldd ./hunter
-      - name: Hunt for five hours, then drain and verify
+          name: mech-runtime
+      - name: Search to shared deadline, then independently verify surviving candidates
         env:
-          HUNTER_ARM: ${{ matrix.arm }}
-          HUNTER_SHARD: ${{ matrix.shard }}
-          HUNTER_VARIANT: ${{ matrix.variant }}
-          HUNTER_SECONDS: ${{ env.HUNTER_CONTINUE != '' && '16464' || '18000' }}
-          HUNTER_STARTS_AT: ${{ needs.build-and-validate.outputs.starts_at }}
+          STARTS_AT: ${{ needs.build.outputs.starts_at }}
+          MECH_ID: ${{ matrix.shard }}
         run: |
-          python3 blitz_one_wave.py start
-          exec python3 -u blitz_campaign.py
-      - name: Preserve every shard, including zero-find and partial shards
-        if: always()
+          tar -xzf runtime.tar.gz
+          python3 -u sprint.py run "$MECH_ID"
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hunter-blitz-result-${{ matrix.shard }}-${{ matrix.arm }}-${{ matrix.variant }}
-          path: |
-            FOUND.tsv
-            VERIFIED.tsv
-            HIGH_MERIT.tsv
-            VERIFIED_HIGH_MERIT.tsv
-            READY.tsv
-            READY.txt
-            PENDING.tsv
-            FAILED.tsv
-            gaps.tsv
-            jobs.tsv
-            job-reservations.tsv
-            state.tsv
-            hunt.log
-            native-status.json
-            native-server.log
-            blitz-*.json
-            blitz-verifiers.log
-            build-manifest.json
-            run/*.out
-            one-wave-start.json
-          retention-days: 3
+          name: mech-result-${{ matrix.shard }}
+          path: results/
+          retention-days: 7
           if-no-files-found: error
-
   collect:
-    name: Reconcile verified finds, tails and pending checks
-    needs: [build-and-validate, hunt]
-    if: always() && needs.build-and-validate.result == 'success'
+    if: always() && needs.build.result == 'success'
+    needs: [build, mechs]
+    name: Recheck records against the live list and deduplicate
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 6
     steps:
-      - name: Check out the pinned campaign source
-        uses: actions/checkout@v4
-        with:
-          ref: cee4bd9775e404620180045053fc874416a2bcb0
-          persist-credentials: false
-      - name: Check out the benchmark overlay for this workflow revision
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
-          path: .one-wave-deployment
-          sparse-checkout: one-wave-overlay
-          persist-credentials: false
-      - name: Install only the reviewed benchmark scripts
-        run: |
-          for f in blitz_plan.py blitz_one_wave.py blitz_one_wave_tests.py; do
-            install -m 0644 ".one-wave-deployment/one-wave-overlay/$f" "$f"
-          done
-          git apply .one-wave-deployment/one-wave-overlay/continue.patch
-          cp .one-wave-deployment/one-wave-overlay/continuation.json .
       - uses: actions/download-artifact@v4
         with:
-          pattern: hunter-blitz-result-*
-          path: build/blitz-shards
-      - name: Reconcile all available shards
-        if: always()
+          name: mech-runtime
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: mech-result-*
+          path: shards
+      - name: Calculate per-family results and export submissions
         env:
-          HUNTER_STARTS_AT: ${{ needs.build-and-validate.outputs.starts_at }}
+          STARTS_AT: ${{ needs.build.outputs.starts_at }}
         run: |
-          python3 blitz_report.py --aggregate build/blitz-shards build/blitz-aggregate
-          python3 blitz_one_wave.py coverage build/blitz-aggregate
-      - name: Preserve partial or complete aggregate
-        if: always()
+          tar -xzf runtime.tar.gz
+          python3 -u sprint.py collect
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: hunter-blitz-aggregate
-          path: build/blitz-aggregate
-          retention-days: 3
+          name: mech-aggregate
+          path: aggregate/
+          retention-days: 7
           if-no-files-found: error
-
-# One fresh bounded benchmark restart authorized 2026-12-16T05:52:39.765804+00:00

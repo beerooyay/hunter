@@ -1,0 +1,248 @@
+"""One 19-mech benchmark. Search for 600 seconds, then independently check candidates."""
+from pathlib import Path
+import csv, hashlib, json, math, os, resource, subprocess, sys, time, urllib.request
+
+SECONDS = 600
+URL = "https://primegaps.cloudygo.com/merits.txt"
+PLAN = ([("volume",3853,210,31)]*7 + [("volume",3821,210,101)]*2
+        + [("volume",3853,2310,79)]*2 + [("control",3853,2310,79)]*2
+        + [("new",20011,210,1)]*3 + [("new",18013,210,13)]
+        + [("merit",503,210,151),("merit",421,210,73)])
+WIDTH = 500_000_000_000
+def lane(shard, core, number):
+    if not (0<=shard<19 and 0<=core<4 and 0<number<100000):
+        raise ValueError("invalid reservation")
+    role,p,d,phase=PLAN[shard]
+    if shard==18 and core>=2:
+        p,d,phase=1439,2310,317  # m * (1439#/2310) == 643 (mod 2310)
+    low=10_000_000_000_000_000_000+(number*80+4*shard+core)*WIDTH
+    if p==1439:
+        low=100_000_000_000_000_000+(number*2+core)*WIDTH
+    return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+WIDTH,core=core)
+
+def matrix():
+    return {"include":[dict(shard=i,role=a[0],p=a[1] if i!=18 else "421+1439") for i,a in enumerate(PLAN)]}
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+def dump(path,obj):
+    path=Path(path)
+    tmp=path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj,indent=2,allow_nan=False)+"\n")
+    tmp.replace(path)
+
+def read_table(data):
+    records={}
+    for line in data.decode().splitlines():
+        if not line.strip():continue
+        a,b,*_=line.split()
+        g,m=int(a),float(b)
+        if g<=0 or not math.isfinite(m) or m<=0 or g in records:raise ValueError("bad gap row")
+        records[g]=m
+    if len(records)<100000 or len(data)<1000000 or 2 not in records:
+        raise ValueError("truncated table")
+    return records
+
+def fetch():
+    req=urllib.request.Request(URL,headers={"User-Agent":"MECH-record-benchmark/1"})
+    for n in range(3):
+        try:
+            with urllib.request.urlopen(req,timeout=30) as r:data=r.read(20_000_000)
+            return read_table(data)
+        except (OSError,ValueError):
+            if n==2:raise
+            time.sleep(2**n)
+
+def freeze():
+    records=fetch()
+    for line in Path("known-results.tsv").read_text().splitlines():
+        if not line.strip():continue
+        g,m,_=line.split()
+        if not math.isfinite(float(m)) or float(m)<=0 or int(g)<=0:raise ValueError("local row")
+        records[int(g)]=max(float(m),records.get(int(g),0))
+    Path("records.txt").write_text("".join(f"{g} {m:.4f}\n" for g,m in sorted(records.items())))
+    cfg=dict(run=os.environ["GITHUB_RUN_ID"],revision=os.environ["GITHUB_SHA"],
+             number=int(os.environ["GITHUB_RUN_NUMBER"]),source=URL,records=len(records),
+             files={p:sha(p) for p in ("records.txt","mechs","tail","sprint.py")},
+             seconds=SECONDS,matrix=matrix(),frozen=time.time())
+    read_table(Path("records.txt").read_bytes())
+    dump("manifest.json",cfg)
+    print(json.dumps(cfg))
+
+def command(a,seconds,cores,out):
+    p,d,phase,lo,hi=(a[k] for k in ("p","d","phase","start","stop"))
+    role=a["role"]
+    if role in ("control","merit"):
+        high=role=="merit"
+        n,exp=(128,128) if high else (50,1)
+        batches=min(100000,(hi-lo-2*d)//(n*exp*d))
+        return list(map(str,["./tail",p,d,lo,batches,n,.125,10000,100000 if high else 1000000,
+            out,seconds,.02,"20,30,40" if high else "18,25","guard30" if high else "ordinary",
+            31000+a["core"],1,phase,3000000 if high else 1000000,1,exp,10000]))
+    return list(map(str,["./mechs",p,d,phase,lo,hi,seconds,cores if role=="new" else 1,
+                         role,"records.txt",out]))
+
+def read_results(path,a,records):
+    stats=dict(tested=0,prps=0,completed=0,best=0,tails={str(t):0 for t in (20,25,29,30,40)})
+    hits=[]
+    with open(path) as f:
+        for row in csv.DictReader(f):
+            stats["tested"]+=1
+            stats["prps"]+=int(row["actual_PRPs"])
+            if row["status"]!="complete":continue
+            p,d,m,l,r,g=(int(row[k]) for k in ("P","d","m","left","right","gap"))
+            score=float(row["merit"])
+            if (not a["start"]<=m<a["stop"] or m%d!=a["phase"] or
+                (p,d)!=(a["p"],a["d"]) or l<=0 or r<=0 or g!=l+r or g%2
+                or not math.isfinite(score) or score<=0 or int(row.get("elapsed_ms",0))>SECONDS*1000):
+                raise ValueError("unexpected candidate")
+            stats["completed"]+=1
+            stats["best"]=max(stats["best"],score)
+            for t in stats["tails"]:stats["tails"][t]+=int(score>=int(t))
+            old=records.get(g,0.)
+            if score>=old-.00005 or score>=29:
+                hits.append(dict(p=p,d=d,m=m,left=l,right=r,gap=g,merit=score,old=old,
+                                 expression=f"{m}*{p}#/{d}-{l}",status="pending"))
+    return stats,hits
+
+def verify(hit,cores,timeout):
+    cmd=["./mechs","verify"]+[str(hit[k]) for k in ("p","d","m","left","right")]+[str(cores)]
+    try:r=subprocess.run(cmd,capture_output=True,text=True,timeout=timeout)
+    except subprocess.TimeoutExpired:return
+    if r.returncode==1:
+        hit["status"]="failed"
+        return
+    r.check_returncode()
+    merit=float(r.stdout)
+    if not math.isclose(merit,hit["merit"],rel_tol=1e-10):
+        raise ValueError("merit mismatch")
+    hit.update(merit=merit,status="verified")
+
+def cpu():
+    t=resource.getrusage(resource.RUSAGE_CHILDREN)
+    return t.ru_utime+t.ru_stime
+
+def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
+    records=read_table(Path("records.txt").read_bytes())
+    out=Path("results")
+    out.mkdir()
+    count=1 if PLAN[shard][0]=="new" else cores
+    lanes=[lane(shard,i,cfg["number"]) for i in range(count)]
+    rep=dict(run=cfg["run"],shard=shard,seconds=seconds,cores=cores,epoch=epoch,
+             snapshot=cfg["files"]["records.txt"],lanes=lanes,hits=[],finished=False)
+    report=out/"report.json"
+    dump(report,rep)
+    if time.time()<epoch:time.sleep(epoch-time.time())
+    start=time.time()
+    if start-epoch>15:raise RuntimeError("late worker, no second wave")
+    rep["start"]=start
+    deadline=time.monotonic()+seconds-(start-epoch)
+    threads=[];t0=cpu()
+    try:
+        for a in lanes:
+            stem=out/str(a["core"])
+            args=command(a,max(0.01,deadline-time.monotonic()),cores,str(stem)+".csv")
+            a["command"]=args
+            with open(str(stem)+".log","w") as log:
+                threads.append(subprocess.Popen(args,stdout=log,stderr=subprocess.STDOUT))
+        dump(report,rep)
+        while time.monotonic()<deadline:
+            if any(p.poll() is not None for p in threads):break
+            time.sleep(min(.2,max(0,deadline-time.monotonic())))
+    finally:
+        rep["stop"]=time.time()
+        for p in threads:
+            if p.poll() is None:p.terminate()
+        for p in threads:
+            try:p.wait(timeout=12)
+            except subprocess.TimeoutExpired:p.kill();p.wait()
+    rep["search_cpu_seconds"]=cpu()-t0
+    rep["codes"]=[p.returncode for p in threads]
+    for a in lanes:
+        stats,hits=read_results(out/(str(a["core"])+".csv"),a,records)
+        a["metrics"]=stats
+        rep["hits"].extend(hits)
+    rep["finished"]=(all(p.returncode==0 for p in threads) and rep["stop"]>=epoch+seconds-.2)
+    dump(report,rep)
+    print("Search finished",json.dumps(rep),flush=True)
+    limit=time.monotonic()+900
+    for h in sorted(rep["hits"],key=lambda h:(h["old"]>=h["merit"],-h["merit"])):
+        if time.monotonic()>=limit:break
+        verify(h,cores,limit-time.monotonic())
+        rep["verification_cpu_seconds"]=cpu()-t0-rep["search_cpu_seconds"]
+        dump(report,rep)
+        print(json.dumps(h),flush=True)
+    if not rep["finished"]:raise RuntimeError("incomplete search")
+    if any(h["status"]=="failed" for h in rep["hits"]):raise RuntimeError("failed verification")
+
+def reconcile(hits,live):
+    best={};pending=[];ties=[];high=[]
+    for h in hits:
+        if h["status"]!="verified":
+            pending.append(h);continue
+        if h["merit"]>=29:high.append(h)
+        g=h["gap"];prior=max(h["old"],live.get(g,0.))
+        if abs(h["merit"]-prior)<=.00005:
+            ties.append(h);continue
+        if h["merit"]<=prior:continue
+        if g not in best or h["merit"]>best[g]["merit"]:best[g]=h
+    ready=sorted(best.values(),key=lambda h:h["gap"])
+    return ready,pending,ties,high
+
+def collect(cfg,epoch):
+    out=Path("aggregate");out.mkdir()
+    reports={};hits=[];stats={}
+    for path in sorted(Path("shards").rglob("report.json")):
+        r=json.loads(path.read_text());i=r["shard"]
+        if (i in reports or i not in range(19) or r["run"]!=cfg["run"] or
+            r["seconds"]!=SECONDS or r["epoch"]!=epoch or r["snapshot"]!=cfg["files"]["records.txt"]):
+            raise ValueError("duplicate, mixed or foreign shard")
+        reports[i]=r
+        for a in r["lanes"]:
+            key=f'{a["role"]} {a["p"]}#/{a["d"]}'
+            t=stats.setdefault(key,dict(core_hours=0,completed=0,prps=0,best=0,records=0,new=0))
+            v=a.get("metrics",{})
+            t["core_hours"]+=r["cores"]*SECONDS/3600/len(r["lanes"])
+            t["completed"]+=v.get("completed",0);t["prps"]+=v.get("prps",0)
+            t["best"]=max(t["best"],v.get("best",0))
+        hits.extend(dict(h,shard=i) for h in r["hits"])
+    dump(out/"all-candidates.json",hits)
+    live=fetch()
+    ready,pending,ties,high=reconcile(hits,live)
+    def export(name,rows):
+        (out/name).write_text("".join(f'{x["gap"]} {x["merit"]:.4f} {x["expression"]}\n' for x in rows))
+    for h in ready:
+        t=stats[f'{PLAN[h["shard"]][0]} {h["p"]}#/{h["d"]}']
+        t["records"]+=1
+        t["new"]+=int(h["old"]==0 and h["gap"] not in live)
+    for t in stats.values():
+        t["records_per_allocated_core_hour"]=t["records"]/t["core_hours"]
+    export("READY.txt",ready)
+    fresh=[h for h in ready if h["old"]==0 and h["gap"] not in live]
+    export("NEW_GAPS.txt",fresh)
+    export("HIGH_MERIT_29_PLUS.txt",high)
+    dump(out/"review.json",dict(unverified_or_failed=pending,rounded_ties=ties))
+    missing=[i for i in range(19) if i not in reports or not reports[i]["finished"]]
+    result=dict(unique_verified_improvements_including_new=len(ready),new_sizes=len(fresh),
+                target=10,unfinished_shards=missing,by_family=stats,checked=time.time(),
+                pending_or_failed=len(pending),ties=len(ties),verified_29_plus=len(high),
+                note="Probable-prime checks, compared to published list. Check again before submitting.")
+    dump(out/"summary.json",result)
+    print(json.dumps(result,indent=2))
+    if missing:raise RuntimeError("partial benchmark")
+
+def main():
+    if os.environ.get("GITHUB_RUN_ATTEMPT")!="1":raise ValueError("fresh runs only")
+    task=sys.argv[1]
+    if task=="freeze":return freeze()
+    cfg=json.loads(Path("manifest.json").read_text())
+    if cfg["run"]!=os.environ["GITHUB_RUN_ID"] or cfg["revision"]!=os.environ["GITHUB_SHA"]:
+        raise RuntimeError("mixed build")
+    if any(sha(p)!=digest for p,digest in cfg["files"].items()):raise RuntimeError("checksum mismatch")
+    epoch=int(os.environ["STARTS_AT"])
+    if task=="collect":return collect(cfg,epoch)
+    if task!="run":raise ValueError("task")
+    run_one(cfg,int(sys.argv[2]),epoch,min(4,len(os.sched_getaffinity(0))))
+
+if __name__=="__main__":main()
