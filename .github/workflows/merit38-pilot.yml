@@ -1,19 +1,44 @@
-name: Merit 38.1 isolated pilot
-run-name: "Mech 20 · 38.1 geometry · 600 seconds"
+name: Merit 40 blitz
+run-name: "Mechs · merit 40+ · 19-worker blitz"
 on:
   push:
-    branches: [research/merit38-pilot-20261221]
+    branches: [research/merit40-blitz-20261222]
     paths: [.github/workflows/merit38-pilot.yml]
 permissions:
   contents: read
 concurrency:
-  group: merit38-isolated-pilot
+  group: hunter-merit-blitz
   cancel-in-progress: false
 jobs:
   pilot:
     if: github.run_attempt == 1 && github.repository == 'beerooyay/hunter'
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 300
+    name: "mech ${{ matrix.shard }} · ${{ matrix.p }}#/${{ matrix.d }}"
+    strategy:
+      fail-fast: false
+      max-parallel: 19
+      matrix:
+        include:
+          - {shard: 0, p: 337, d: 210, phase: 'auto'}
+          - {shard: 1, p: 337, d: 210, phase: 'auto'}
+          - {shard: 2, p: 337, d: 210, phase: 'auto'}
+          - {shard: 3, p: 337, d: 210, phase: 'auto'}
+          - {shard: 4, p: 337, d: 210, phase: 'auto'}
+          - {shard: 5, p: 353, d: 2310, phase: 'auto'}
+          - {shard: 6, p: 353, d: 2310, phase: 'auto'}
+          - {shard: 7, p: 421, d: 210, phase: 'auto'}
+          - {shard: 8, p: 503, d: 210, phase: 'auto'}
+          - {shard: 9, p: 571, d: 210, phase: '53'}
+          - {shard: 10, p: 571, d: 210, phase: '53'}
+          - {shard: 11, p: 571, d: 210, phase: '53'}
+          - {shard: 12, p: 571, d: 210, phase: '53'}
+          - {shard: 13, p: 967, d: 2310, phase: '157'}
+          - {shard: 14, p: 967, d: 2310, phase: '157'}
+          - {shard: 15, p: 1277, d: 2310, phase: '643'}
+          - {shard: 16, p: 1439, d: 2310, phase: '643'}
+          - {shard: 17, p: 1439, d: 2310, phase: '643'}
+          - {shard: 18, p: 1439, d: 2310, phase: '643'}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,25 +53,33 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y libgmp-dev
           fi
-          g++ -std=c++17 -O3 research/merit38-pilot/mech.cpp -lgmpxx -lgmp -o tail38
+          g++ -std=c++17 -O3 -march=native research/merit38-pilot/mech.cpp -lgmpxx -lgmp -o tail38
           g++ -std=c++17 -O3 -fopenmp -Iresearch/merit38-pilot mechs-sprint/mechs.cpp -lgmpxx -lgmp -o verify38
           for policy in tail count38; do
-            ./tail38 337 210 70000000000000 1000 32 .125 10000 100000 /tmp/smoke-$policy.csv 1 .02 20,30,38.1 "$policy" 12345 1 1 3000000 1 1 10000
+            ./tail38 337 210 70000000000000 1000 32 .125 10000 100000 /tmp/smoke-$policy.csv 1 .02 20,30,40 "$policy" 12345 1 1 3000000 1 1 10000
           done
-      - name: Paired 600-second hunt (one runner)
+      - name: Search fresh disjoint ranges for merit 40+
+        env:
+          P: ${{ matrix.p }}
+          D: ${{ matrix.d }}
+          PHASE: ${{ matrix.phase }}
+          SHARD: ${{ matrix.shard }}
         run: |
           set -eu
           mkdir -p results
           nproc | tee results/cores.txt
-          cp research/merit38-pilot/mech.cpp results/
           pids=()
-          for family in "337 210 70000000000000 382101" "353 2310 71000000000000 382102"; do
-            read -r p d m seed <<< "$family"
-            for policy in tail count38; do
-              stem=results/$p-$d-$policy.csv
-              timeout --signal=TERM --kill-after=10s 600s ./tail38 "$p" "$d" "$m" 100000 128 .125 10000 100000 "$stem" 600 .02 20,30,38.1 "$policy" "$seed" 128 auto 3000000 1 1 10000 > "$stem.log" 2>&1 &
-              pids+=("$!")
-            done
+          # Four logical cores when provided by the standard runner.
+          count=$(nproc)
+          if [ "$count" -gt 4 ]; then count=4; fi
+          namespace=$((12000000000000000 + (GITHUB_RUN_ID % 100000)*80000000000 + SHARD*4000000000000))
+          for ((i=0;i<count;i++)); do
+            m=$((namespace+i*1000000000000))
+            seed=$((GITHUB_RUN_ID+SHARD*100000+i))
+            stem=results/lane-$i.csv
+            echo "$P $D $PHASE $m $seed" >> results/ranges.txt
+            timeout --signal=TERM --kill-after=10s 16500s ./tail38 "$P" "$D" "$m" 1000000 128 .125 10000 100000 "$stem" 16500 .02 20,30,40 count38 "$seed" 128 "$PHASE" 3000000 1 1 10000 > "$stem.log" 2>&1 &
+            pids+=("$!")
           done
           err=0
           for pid in "${pids[@]}"; do
@@ -70,9 +103,9 @@ jobs:
               complete.sort(key=lambda r:float(r['merit']),reverse=True)
               cpu=sum(float(r['cpu_s']) for r in batches)
               mass=sum(float(r['retained_mass'].split(';')[-1]) for r in batches)
-              out={'lane':f.stem,'cpu_s':cpu,'screened':sum(int(r['screened']) for r in batches),'tested':len(rows),'completed':len(complete),'prps':sum(int(r['actual_PRPs']) for r in rows),'best_merit':float(complete[0]['merit']) if complete else None,'modeled_retained_F38_1':mass,'modeled_F38_1_per_cpu_hour':mass*3600/cpu if cpu else None,'hits_30':sum(float(r['merit'])>=30 for r in complete),'hits_38_1':sum(float(r['merit'])>=38.1 for r in complete)}
+              out={'lane':f.stem,'cpu_s':cpu,'screened':sum(int(r['screened']) for r in batches),'tested':len(rows),'completed':len(complete),'prps':sum(int(r['actual_PRPs']) for r in rows),'best_merit':float(complete[0]['merit']) if complete else None,'modeled_retained_F40':mass,'modeled_F40_per_cpu_hour':mass*3600/cpu if cpu else None,'hits_30':sum(float(r['merit'])>=30 for r in complete),'hits_40':sum(float(r['merit'])>=40 for r in complete)}
               summaries.append(out)
-              for r in complete[:1]+[r for r in complete if float(r['merit'])>=30]:
+              for r in complete[:3]+[r for r in complete if float(r['merit'])>=25]:
                   key=(r['P'],r['d'],r['m'],r['left'],r['right'])
                   hits[key]=r
           checks=[]
@@ -83,17 +116,32 @@ jobs:
                   ok=val is not None and math.isclose(val,float(r['merit']),rel_tol=1e-10)
                   checks.append({'candidate':r,'independent_check':ok,'merit':val,'stderr':cp.stderr})
               except Exception as e:checks.append({'candidate':r,'independent_check':False,'error':str(e)})
-          report={'lanes':summaries,'checks':checks,'note':'count38 omits exact shallow score; deep selection and pruning are identical; F38.1 is a model, not an observed hit rate. GMP probable-prime checks, not certificates.'}
+          report={'lanes':summaries,'checks':checks,'note':'count38 omits exact shallow score; deep selection and pruning are identical; F40 is a model, not an observed hit rate. GMP probable-prime checks, not certificates.'}
           (base/'summary.json').write_text(json.dumps(report,indent=2))
           print(json.dumps(report,indent=2))
+          # Retain exact high-merit rows, all lane leaders, and aggregate batch telemetry.
+          for f in sorted(base.glob('lane-*.csv')):
+              with f.open() as src:
+                  reader=csv.DictReader(src)
+                  fields=reader.fieldnames
+                  high=[]
+                  for row in reader:
+                      if row.get('status')=='complete' and float(row['merit'])>=25:
+                          high.append(row)
+              with f.with_suffix('.high.csv').open('w') as out:
+                  w=csv.DictWriter(out,fieldnames=fields)
+                  w.writeheader()
+                  w.writerows(high)
+              f.unlink()
           with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as g:
-              g.write('## 38.1 pilot\n\n| lane | cpu s | screened | best merit | modeled F38.1 / CPU hour | hits >=38.1 |\n|---|---:|---:|---:|---:|---:|\n')
-              for x in summaries:g.write(f"| {x['lane']} | {x['cpu_s']:.1f} | {x['screened']} | {x['best_merit']} | {x['modeled_F38_1_per_cpu_hour']} | {x['hits_38_1']} |\n")
+              g.write('## 40 pilot\n\n| lane | cpu s | screened | best merit | modeled F40 / CPU hour | hits >=40 |\n|---|---:|---:|---:|---:|---:|\n')
+              for x in summaries:g.write(f"| {x['lane']} | {x['cpu_s']:.1f} | {x['screened']} | {x['best_merit']} | {x['modeled_F40_per_cpu_hour']} | {x['hits_40']} |\n")
           PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: merit38-pilot-results
+          name: merit40-blitz-${{ matrix.shard }}
           path: results/
-          retention-days: 90
+          retention-days: 14
+          compression-level: 3
           if-no-files-found: error
