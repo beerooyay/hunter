@@ -1,5 +1,5 @@
 name: Mechs
-run-name: "MECH hive · 19 workers · 60 minute · 8 speed / 6 merit / 5 historic 40+"
+run-name: "MECH hive · 19 workers · 120 minute · 8 speed / 6 merit / 5 historic 40+"
 on:
   workflow_dispatch:
   push:
@@ -59,7 +59,7 @@ jobs:
           path: runtime.tar.gz
           if-no-files-found: error
           retention-days: 3
-      - name: Set one shared 3600-second search window
+      - name: Set one shared 7200-second search window
         working-directory: mechs-sprint
         id: plan
         run: |
@@ -69,7 +69,7 @@ jobs:
     needs: build
     name: "mech ${{ matrix.shard }} · ${{ matrix.role }} · ${{ matrix.p }}#"
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 165
     strategy:
       fail-fast: false
       max-parallel: 19
@@ -85,19 +85,25 @@ jobs:
         run: |
           tar -xzf runtime.tar.gz
           python3 -u sprint.py run "$MECH_ID"
+      - name: Compress raw research data after search and verification
+        if: always()
+        run: |
+          if [ -d results ]; then
+            find results -type f \( -name '*.csv' -o -name '*.csv.batches' -o -name '*.csv.progress' \) -exec gzip -1 -- '{}' +
+          fi
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mech-result-${{ matrix.shard }}
           path: results/
-          retention-days: 7
+          retention-days: 90
           if-no-files-found: error
   collect:
     if: always() && needs.build.result == 'success'
     needs: [build, mechs]
     name: Recheck records against the live list and deduplicate
     runs-on: ubuntu-24.04
-    timeout-minutes: 12
+    timeout-minutes: 30
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -129,14 +135,13 @@ jobs:
         if: always()
         run: |
           find shards aggregate paper runtime.tar.gz -type f -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS
-      - name: Save reproducible research bundle
+      - name: Save reproducible research index (raw shards retained separately)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mech-study-${{ github.run_id }}
           path: |
             runtime.tar.gz
-            shards/
             aggregate/
             paper/
             STUDY.md

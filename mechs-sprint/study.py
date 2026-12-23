@@ -1,6 +1,7 @@
 """Offline MECH pilot export. Only runs after the workers have finished."""
 from collections import Counter, defaultdict
 import csv
+import gzip
 import json
 import re
 import random
@@ -9,11 +10,19 @@ from pathlib import Path
 import sprint as s
 
 
+def open_raw(path):
+    """Read losslessly compressed post-search files or legacy raw files."""
+    compressed = path.with_name(path.name + ".gz")
+    if compressed.is_file():
+        return gzip.open(compressed, "rt", newline="")
+    return path.open(newline="")
+
+
 def stages(folder, lane):
     """Count work from existing logs, including batches that yielded no tested gap."""
     core = lane["core"]
     if lane["command"][0] == "./tail":
-        with (folder/f"{core}.csv.batches").open() as f:
+        with open_raw(folder/f"{core}.csv.batches") as f:
             totals = Counter()
             for row in csv.DictReader(f):
                 for k in ("screened","deep_screened","proxy_screened","tested","prp","verify_prp"):
@@ -155,7 +164,7 @@ def audit_sample(folder, lane):
         raise ValueError("screen outside reservation")
     rng = random.Random(f'mech-v1/{lane["run"]}/{lane["shard"]}/{lane["core"]}')
     sample = {first+i*d:"unattempted" for i in sorted(rng.sample(range(count),k))}
-    with (folder/f'{lane["core"]}.csv').open() as f:
+    with open_raw(folder/f'{lane["core"]}.csv') as f:
         for row in csv.DictReader(f):
             m = int(row["m"])
             if m in sample:

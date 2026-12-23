@@ -10,7 +10,7 @@ class TestMechs(unittest.TestCase):
         self.assertEqual(sum(t[0]=='merit' for t in s.PLAN),11)
         self.assertEqual(sum(t[1]==16001 for t in s.PLAN),8)
         self.assertEqual(sum(t[1]==1439 for t in s.PLAN),5)
-        self.assertEqual(s.SECONDS,3600)
+        self.assertEqual(s.SECONDS,7200)
 
     def test_reservations(self):
         ranges=[]
@@ -24,13 +24,27 @@ class TestMechs(unittest.TestCase):
                         self.assertEqual(a['phase'],a['anchor']%a['d'])
                         self.assertGreater(a['start'],a['anchor'])
                     ranges.append((a['p'],a['d'],a['phase'],a['start'],a['stop']))
-                    cmd=s.command(a,3600,4,"test.csv")
+                    cmd=s.command(a,s.SECONDS,4,"test.csv")
                     if cmd[0]=="./tail":
                         self.assertLess((int(cmd[4])*int(cmd[5])*int(cmd[19])+1)*int(cmd[2]),a['stop']-a['start'])
         ranges.sort()
         for left,right in zip(ranges,ranges[1:]):
             if left[:3]==right[:3]:self.assertLessEqual(left[4],right[3])
         with self.assertRaises(ValueError):s.lane(19,0,1)
+
+    def test_two_hour_budget(self):
+        # Discovery 1,3,4,5 ran out of multipliers at 20M; shard 8 exhausted 100k batches.
+        for i in range(8):
+            a=s.lane(i,0,26)
+            self.assertEqual(a["stop"]-a["start"],200_000_000)
+            self.assertGreater(a["start"],1_000_000_000_000)
+            self.assertGreater((a["stop"]-a["start"])//a["d"],6000)
+            self.assertEqual(float(s.command(a,s.SECONDS,4,"x.csv")[6]),7200)
+        for c in range(4):
+            a=s.lane(8,c,26)
+            cmd=s.command(a,s.SECONDS,4,"x.csv")
+            self.assertGreaterEqual(int(cmd[4]),280000)
+            self.assertEqual(float(cmd[10]),7200)
 
     def test_table_guard(self):
         with self.assertRaises(ValueError):s.read_table(b'2 1.2\n')

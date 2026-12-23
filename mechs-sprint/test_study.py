@@ -1,5 +1,6 @@
 import contextlib
 import csv
+import gzip
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,15 @@ class TestStudy(unittest.TestCase):
             self.assertEqual((metrics["tested"],metrics["completed"],metrics["prps"]),(3,1,15))
             self.assertEqual((len(hits),hits[0]["core"],hits[0]["row"]),(1,0,2))
             self.assertEqual(metrics["outcomes"],dict(partial=1,complete=1,interrupted=1))
+
+    def test_compressed_raw(self):
+        with tempfile.TemporaryDirectory() as td:
+            path=Path(td)/"0.csv"
+            row="m,status\n100,complete\n"
+            with gzip.open(str(path)+".gz","wt") as f:
+                f.write(row)
+            with study.open_raw(path) as f:
+                self.assertEqual(f.read(),row)
 
     def test_frozen_dedup(self):
         def hit(g,m,status="verified"):

@@ -1,9 +1,10 @@
-"""One 19-mech benchmark. Search for 3600 seconds, then independently check candidates."""
+"""One 19-mech benchmark. Search for 7200 seconds, then independently check candidates."""
 from pathlib import Path
 import usage
 import csv, hashlib, json, math, os, resource, subprocess, sys, time, urllib.request
 
-SECONDS = 3600
+SECONDS = 7200
+VERIFY_SECONDS = 1800
 URL = "https://primegaps.cloudygo.com/merits.txt"
 # 8 Garg-style discovery mechs, 6 diverse high-merit bands, 5 historic 1439# bands.
 # The 16001#/30030 phases are taken from coefficients in the published A.Garg batches;
@@ -41,9 +42,11 @@ def lane(shard, core, number):
         raise ValueError("invalid reservation")
     role,p,d,phase=PLAN[shard]
     if p==16001:
-        width=20_000_000
+        # A 20M reservation was exhausted after only 12 decisions in the
+        # previous sprint. Use a fresh, much wider namespace, beyond runs 24/25.
+        width=200_000_000
         slot=width+2*d
-        low=4_000_000+(((number-1)*19+shard)*4+core)*slot
+        low=1_000_000_000_000+(((number-1)*19+shard)*4+core)*slot
         low += (phase-low)%d
         return dict(role=role,p=p,d=d,phase=phase,start=low,stop=low+width,core=core)
     if role=="merit":
@@ -130,7 +133,9 @@ def command(a,seconds,cores,out):
     if role in ("control","merit"):
         high=role=="merit"
         n,exp=(128,128) if high else (50,1)
-        batches=min(100000,(hi-lo-2*d)//(n*exp*d))
+        # The fastest 337# lanes exhausted the old 100k batch cap before
+        # the hour ended. Make the reservation, not an arbitrary cap, the limit.
+        batches=(hi-lo-2*d)//(n*exp*d)
         return list(map(str,["./tail",p,d,lo,batches,n,.125,10000,100000 if high else 1000000,
             out,seconds,.02,"20,30,40" if high else "18,25","count38" if high else "ordinary",
             31000+a["core"],1,phase,3000000 if high else 1000000,1,exp,10000]))
@@ -211,7 +216,7 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
             time.sleep(min(.2,max(0,deadline-time.monotonic())))
     finally:
         rep["stop"]=time.time()
-        usage.stop(threads,lanes)
+        usage.stop(threads,lanes,grace=60)
     rep["drained"]=time.time()
     rep["search_cpu_seconds"]=cpu()-t0
     rep["codes"]=[p.returncode for p in threads]
@@ -225,7 +230,7 @@ def run_one(cfg,shard,epoch,cores,seconds=SECONDS):
     rep["finished"]=(all(p.returncode==0 for p in threads) and rep["stop"]>=start+seconds-2)
     dump(report,rep)
     print("Search finished",json.dumps(rep),flush=True)
-    limit=time.monotonic()+900
+    limit=time.monotonic()+VERIFY_SECONDS
     for h in sorted(rep["hits"],key=lambda h:(h["old"]>=h["merit"],-h["merit"])):
         if time.monotonic()>=limit:break
         before=cpu()
