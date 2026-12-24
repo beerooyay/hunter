@@ -1,0 +1,298 @@
+name: Hunter farm
+run-name: "Hunter farm wave · ${{ github.event_name == 'issue_comment' && 'started by /hunt' || github.event_name }}"
+
+# The proven one-wave engine (~66 verified records per 19-shard, five-hour wave,
+# Nov 25 to Dec 22), run back to back with no person or model launching waves.
+#
+#   start:       comment "/hunt" on any issue (repo owner only; works from the
+#                GitHub app), or press Run workflow. Each start runs one wave.
+#   autopilot:   repository variable HUNTER_FARM=on chains waves back to back
+#                and turns on the watchdog. Anything else: manual starts only.
+#   results:     the farm-ledger branch (SUBMIT.txt, known.tsv, stats.tsv,
+#                waves.tsv) and each run's summary page.
+#   reservation: each shard owns run_id*1e8 + shard*262144, so every wave
+#                searches fresh multipliers. Never re-run a wave; start a new one.
+on:
+  schedule:
+    - cron: "41 */2 * * *"   # watchdog: restarts the chain if it ever breaks
+  issue_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      shards:
+        description: "Shards in this wave (6 to 20)"
+        default: "16"
+      seconds:
+        description: "Search seconds per shard (max 18000)"
+        default: "14400"
+      chained:
+        description: "Set by the previous wave; waits for it to finish"
+        default: "false"
+      issue:
+        description: "Issue number to post results to (optional)"
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  WAVE_SHARDS: ${{ inputs.shards || '16' }}
+  WAVE_SECONDS: ${{ inputs.seconds || '14400' }}
+  ISSUE: ${{ github.event.issue.number || inputs.issue || '' }}
+  CAMPAIGN_SHA: cee4bd9775e404620180045053fc874416a2bcb0
+  PRAETOR_SHA: e51ddcc577bbb2030c75c0b3bbb2ac2ce85c47cd
+
+jobs:
+  gate:
+    name: One wave at a time
+    # Only "/hunt" from the repository owner starts a wave from a comment.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (startsWith(github.event.comment.body, '/hunt') && github.event.comment.author_association == 'OWNER')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: hunter-farm-gate
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      issues: write
+    outputs:
+      go: ${{ steps.check.outputs.go }}
+    steps:
+      - id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FARM: ${{ vars.HUNTER_FARM }}
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          CHAINED: ${{ inputs.chained || 'false' }}
+        run: |
+          set -eu
+          go=true
+          if [ "$REF" != refs/heads/main ]; then echo "farm only runs from main"; go=false; fi
+          if [ "$EVENT" = schedule ] && [ "$FARM" != on ]; then echo "HUNTER_FARM is not on"; go=false; fi
+          if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then echo "re-runs would re-search reserved space"; go=false; fi
+          # A chained wave is dispatched from the last seconds of the previous
+          # one, so give that run a few minutes to close before calling it busy.
+          tries=1; [ "$CHAINED" = true ] && tries=24
+          for i in $(seq "$tries"); do
+            busy=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/hunter-farm.yml/runs?status=in_progress&per_page=20" \
+              --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID)] | length")
+            [ "$busy" = 0 ] && break
+            [ "$i" -lt "$tries" ] && sleep 10
+          done
+          if [ "$busy" != 0 ]; then echo "a wave is already running"; go=false; fi
+          echo "go=$go" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = issue_comment ]; then
+            if [ "$go" = true ]; then msg="Wave started: $WAVE_SHARDS shards x $((WAVE_SECONDS / 60)) min. Results land here when it finishes."
+            else msg="Not starting: a wave is already running. Comment /hunt again after it finishes."; fi
+            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="$msg $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          fi
+
+  build:
+    name: Build, test and freeze the wave
+    needs: gate
+    if: needs.gate.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Check out the pinned campaign engine
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CAMPAIGN_SHA }}
+          persist-credentials: false
+      - name: Check out the farm and one-wave overlays
+        uses: actions/checkout@v4
+        with:
+          path: .farm
+          sparse-checkout: |
+            farm
+            one-wave-overlay
+          persist-credentials: false
+      - name: Read the ledger
+        run: |
+          git clone --depth 1 --branch farm-ledger "https://github.com/$GITHUB_REPOSITORY" ledger 2>/dev/null || mkdir -p ledger
+          ls ledger
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang libgmp-dev
+      - name: Restore the pinned Praetor compiler
+        id: praetor
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/Praetor/target/release/ourc
+            /tmp/Praetor/compiler/runtime
+          key: praetor-${{ env.PRAETOR_SHA }}-ubuntu-24.04
+      - name: Build the pinned Praetor compiler (cache miss only)
+        if: steps.praetor.outputs.cache-hit != 'true'
+        run: |
+          git init -q /tmp/Praetor
+          git -C /tmp/Praetor remote add origin https://github.com/ceeboozwah/Praetor.git
+          git -C /tmp/Praetor fetch -q --depth 1 origin "$PRAETOR_SHA"
+          git -C /tmp/Praetor checkout -q --detach FETCH_HEAD
+          cargo build -q --release -p ourc --manifest-path /tmp/Praetor/Cargo.toml
+      - name: Build Hunter
+        env:
+          OURC: /tmp/Praetor/target/release/ourc
+          OUR_RUNTIME: /tmp/Praetor/compiler/runtime
+        run: ./build.sh
+      - name: Safety gate (farm logic, report parser, real native scheduler)
+        run: |
+          set -o pipefail
+          python3 -m unittest discover -s .farm/farm
+          python3 -u blitz_tests.py --native
+      - name: Plan lanes from the ledger and freeze the record table
+        id: plan
+        run: |
+          set -eu
+          install -m 0644 .farm/one-wave-overlay/blitz_plan.py blitz_plan.py
+          python3 .farm/farm/farm.py known ledger blitz/known-results.tsv blitz/known-results.tsv
+          echo "local known results merged: $(wc -l < blitz/known-results.tsv)"
+          python3 .farm/farm/farm.py plan ledger "$GITHUB_RUN_ID" --shards "$WAVE_SHARDS" > plan.json
+          python3 - <<'EOF'
+          import json, blitz_plan
+          plan = json.load(open("plan.json"))
+          blitz_plan.matrix = lambda shards=100: plan
+          m = blitz_plan.prepare(None, len(plan["include"]))
+          print(json.dumps({k: m[k] for k in ("prepared_at", "record_rows", "records_sha256")}))
+          EOF
+          echo "matrix=$(cat plan.json)" >> "$GITHUB_OUTPUT"
+      - name: Package the tested binary and frozen table
+        run: tar -czf farm-runtime.tar.gz hunter records.txt build-manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: farm-runtime
+          path: farm-runtime.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  hunt:
+    name: "${{ matrix.arm }} · ${{ matrix.variant }} · shard ${{ matrix.shard }}"
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix: ${{ fromJSON(needs.build.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CAMPAIGN_SHA }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: farm-runtime
+      - name: Unpack the tested binary and shared table
+        run: |
+          tar -xzf farm-runtime.tar.gz
+          chmod +x hunter
+      - name: Hunt, then drain and verify
+        env:
+          HUNTER_ARM: ${{ matrix.arm }}
+          HUNTER_SHARD: ${{ matrix.shard }}
+          HUNTER_VARIANT: ${{ matrix.variant }}
+          HUNTER_SECONDS: ${{ env.WAVE_SECONDS }}
+        run: exec python3 -u blitz_campaign.py
+      - name: Keep every shard, including zero-find shards
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: farm-result-${{ matrix.shard }}
+          path: |
+            FOUND.tsv
+            VERIFIED.tsv
+            gaps.tsv
+            jobs.tsv
+            job-reservations.tsv
+            state.tsv
+            hunt.log
+            native-status.json
+            native-server.log
+            blitz-*.json
+            run/*.out
+          retention-days: 7
+          if-no-files-found: warn
+
+  harvest:
+    name: Harvest into the ledger and start the next wave
+    needs: [build, hunt]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CAMPAIGN_SHA }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          path: .farm
+          sparse-checkout: farm
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: farm-result-*
+          path: build/shards
+      - uses: actions/download-artifact@v4
+        with:
+          name: farm-runtime
+          path: build/runtime
+      - name: Aggregate shards
+        run: |
+          tar -xzf build/runtime/farm-runtime.tar.gz -C build/runtime build-manifest.json
+          python3 blitz_report.py --aggregate build/shards build/aggregate
+      - name: Credit the wave and update the ledger
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git config --global user.name "hunter-farm"
+          git config --global user.email "hunter-farm@users.noreply.github.com"
+          url="https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}"
+          if git clone -q --depth 1 --branch farm-ledger "$url" ledger 2>/dev/null; then :; else
+            git init -q -b farm-ledger ledger && git -C ledger remote add origin "$url"
+          fi
+          python3 .farm/farm/farm.py harvest ledger build/aggregate/blitz-aggregate.json \
+            build/runtime/build-manifest.json "$GITHUB_RUN_ID" --summary wave-summary.md
+          cat wave-summary.md >> "$GITHUB_STEP_SUMMARY"
+          cd ledger
+          git add -A
+          git commit -q -m "Harvest farm wave $GITHUB_RUN_ID"
+          for i in 1 2 3 4; do git push -q origin HEAD:farm-ledger && break; sleep $((i * 10)); done
+      - name: Post results to the issue that started the chain
+        if: env.ISSUE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { cat wave-summary.md
+            echo
+            echo "Paste list: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/farm-ledger/SUBMIT.txt"
+            echo "Comment /hunt to start another wave."; } > comment.md
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -F body=@comment.md >/dev/null
+      - name: Keep the aggregate
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: farm-aggregate
+          path: build/aggregate
+          retention-days: 30
+      # Chain only after a clean wave. If anything failed, the two-hourly
+      # watchdog retries instead, so a broken build can never spin in a loop.
+      - name: Start the next wave
+        if: needs.hunt.result == 'success' && vars.HUNTER_FARM == 'on' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/hunter-farm.yml/dispatches" \
+            -f ref=main -f "inputs[chained]=true" -f "inputs[issue]=$ISSUE" \
+            -f "inputs[shards]=$WAVE_SHARDS" -f "inputs[seconds]=$WAVE_SECONDS"
