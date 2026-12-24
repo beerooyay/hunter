@@ -40,7 +40,26 @@ class PlanTests(unittest.TestCase):
                 stats.append((run, a, v, 3, 30 if hot else 0))
         rows = farm.plan(stats, 99)[0]["include"]
         hot = sum((r["arm"], r["variant"]) == ("8009.2310", "baseline") for r in rows)
-        self.assertGreaterEqual(hot, 19 - len(farm.LANES))
+        self.assertGreaterEqual(hot, len(rows) - len(farm.LANES))
+
+    def test_small_local_wave_without_floor(self):
+        rows = farm.plan([], 3, 2, floor=0)[0]["include"]
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all((r["arm"], r["variant"]) in farm.LANES for r in rows))
+
+    def test_shard_split(self):
+        import mac_farm
+        self.assertEqual(mac_farm.shard_plan(12), [4, 4, 4])
+        self.assertEqual(mac_farm.shard_plan(14), [4, 4, 4, 2])
+        self.assertEqual(mac_farm.shard_plan(13), [4, 4, 4])
+        self.assertEqual(mac_farm.shard_plan(1), [1])
+
+    def test_local_run_ids_stay_clear_of_cloud_and_uint64(self):
+        import mac_farm
+        lo = mac_farm.LOCAL_BASE * 100_000_000
+        hi = (mac_farm.LOCAL_BASE + mac_farm.MAX_SESSIONS) * 100_000_000 + 256 * 262_144
+        self.assertGreater(lo, 51_211_165_993 * 100_000_000 * 3)
+        self.assertLess(hi, 2**64)
 
     def test_old_evidence_decays(self):
         old = [(1, "6007.210", "baseline", 10, 100)] + [(r, "6007.2310", "baseline", 1, 0) for r in range(2, 40)]

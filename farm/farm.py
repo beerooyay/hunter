@@ -134,13 +134,13 @@ def posterior(stats):
     return post
 
 
-def plan(stats, run_id, shards=19):
-    if not len(LANES) * FLOOR <= shards <= 255:
+def plan(stats, run_id, shards=16, floor=FLOOR):
+    if not max(1, len(LANES) * floor) <= shards <= 255:
         raise ValueError("shard count out of range")
     rng = random.Random(int(run_id))
     post = posterior(stats)
-    counts = {lane: FLOOR for lane in LANES}
-    for _ in range(shards - FLOOR * len(LANES)):
+    counts = {lane: floor for lane in LANES}
+    for _ in range(shards - floor * len(LANES)):
         draw = {lane: rng.gammavariate(a, 1.0 / b) for lane, (a, b) in post.items()}
         counts[max(draw, key=draw.get)] += 1
     # Interleave lanes so a partially queued wave still samples every lane.

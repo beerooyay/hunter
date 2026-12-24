@@ -76,3 +76,25 @@ Seeded by run id, so a wave's plan is reproducible.
   kind of usage they notice. This is your call; the off switch is one variable.
 - Scheduled workflows in public repos stop after 60 days without repository
   activity. Ledger commits count as activity.
+
+## Your Mac as extra cores
+
+`farm/mac_farm.py` runs the same pinned engine on your own machine and feeds
+the same ledger, so Mac finds land in the same `SUBMIT.txt` and the lane
+picker learns from them too.
+
+```sh
+brew install gmp rust python
+git clone https://github.com/beerooyay/hunter ~/hunter && cd ~/hunter
+python3 farm/mac_farm.py setup              # builds Praetor + the hunter, runs the safety gate
+python3 farm/mac_farm.py run --hours 4      # one wave on every performance core
+python3 farm/mac_farm.py run --loop         # back to back; touch ~/hunter-farm/STOP to end
+```
+
+- The Mac is split into 4-core shards, like one GitHub runner each, and kept
+  awake with `caffeinate` while it hunts.
+- Each local wave claims a session in `local-sessions.tsv` on the ledger. Session
+  n hunts as run id 170000000000 + n, so its multipliers (about 1.7e19) can
+  never overlap a cloud wave's (run id * 1e8, about 5e18 today).
+- It pushes to `farm-ledger` with your own git login, and retries if a cloud
+  harvest pushed first.
