@@ -1,5 +1,12 @@
 # the hunter
 
+## the farm (start here)
+
+`hunter-farm.yml` runs the proven one-wave engine back to back with no one
+launching waves, keeps a cross-wave ledger on the `farm-ledger` branch, and
+shifts shards toward the lanes that are actually producing records. Turn it on
+with the repository variable `HUNTER_FARM=on`. See [FARM.md](docs/FARM.md).
+
 ## persistent learning and merit 30–50 research
 
 The ordinary scheduler reloads its learned state across restarts. A separate
