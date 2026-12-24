@@ -23,12 +23,19 @@ runners sat idle between launches and every launch cost a model session.
 1. **gate**: one wave at a time; scheduled runs only when `HUNTER_FARM=on`.
 2. **build**: compiler from cache (cargo only on a cache miss), hunter build,
    farm tests, `blitz_tests.py --native`, then plan and freeze the table.
-3. **hunt**: 19 shards x 5 h on fresh multipliers (`run_id*1e8 + shard*262144`).
+3. **hunt**: 16 shards x 4 h by default (Run workflow can change both) on
+   fresh multipliers (`run_id*1e8 + shard*262144`).
 4. **harvest**: aggregate, credit new records, commit to the `farm-ledger`
    branch, then dispatch the next wave. A two-hourly watchdog restarts the
    chain if a wave fails, so a broken build can never loop.
 
-Cycle is about 5 h 20 m, so roughly 4.5 waves a day instead of 1 to 2.
+A 4-hour wave cycles in about 4 h 20 m.
+
+Measured from 190 one-wave shard logs: finds per hour of a shard's hunt were
+102, 114, 115, 156, 133 for hours 1 to 5. The first hour is the slowest (the
+learner is pricing lanes) and later hours do not decay, so 4-hour waves cost
+roughly 3% per runner-hour against 5-hour ones once build and drain overhead
+is counted.
 
 ## The ledger (`farm-ledger` branch)
 
@@ -43,18 +50,22 @@ Cycle is about 5 h 20 m, so roughly 4.5 waves a day instead of 1 to 2.
 ## Lane allocation
 
 Six lanes (6007/8009 x 2310 baseline and half-cutoff, 6007/210, 8009/210).
-Each keeps one shard; the other 13 go by Thompson sampling on a Gamma-Poisson
+Each keeps one shard; the rest go by Thompson sampling on a Gamma-Poisson
 posterior of new records per completed shard, with old waves decayed by 0.85
-each. Prior: 3.5 records per shard (the one-wave average) worth 2 shards.
+each. Prior: each lane's measured finds per shard from those 190 shard logs
+(3.0 for 6007/210 up to 3.5 for 6007/2310 half-cutoff), worth 3 shards.
 Seeded by run id, so a wave's plan is reproducible.
 
 ## Controls
 
-- Start: set the repository variable `HUNTER_FARM` to `on` (Settings, Secrets
-  and variables, Actions, Variables), then run the workflow once by hand.
-- Stop: set `HUNTER_FARM` to anything else. The running wave finishes and
-  nothing new starts. Cancel the run to stop at once.
-- One-off wave: run the workflow by hand with `HUNTER_FARM` off.
+- Start one wave from your phone: comment `/hunt` on any issue in the repo
+  (repository owner only). The farm replies with the run link, then posts the
+  wave's results and the paste-list link on that issue when it finishes.
+- Or press Run workflow on "Hunter farm" in the Actions tab.
+- Autopilot: set the repository variable `HUNTER_FARM` to `on` (Settings,
+  Secrets and variables, Actions, Variables). Waves then chain back to back and
+  the watchdog runs. Anything else means manual starts only; the running wave
+  finishes and nothing new starts. Cancel the run to stop at once.
 
 ## Caveats
 

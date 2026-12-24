@@ -5,7 +5,7 @@ and blitz_report) is unchanged. This file only decides what each wave hunts and
 remembers what earlier waves found, so the farm can run back to back without a
 person or a model launching every wave.
 
-    python3 farm.py plan    LEDGER_DIR RUN_ID [--shards 19]        -> matrix JSON
+    python3 farm.py plan    LEDGER_DIR RUN_ID [--shards 16]        -> matrix JSON
     python3 farm.py known   LEDGER_DIR PINNED_KNOWN OUT            -> merged known-results.tsv
     python3 farm.py harvest LEDGER_DIR AGGREGATE_JSON MANIFEST RUN_ID [--live merits.txt]
 
@@ -41,9 +41,15 @@ LANES = [
     ("8009.2310", "baseline"), ("8009.2310", "half-cutoff"),
     ("6007.210", "baseline"), ("8009.210", "baseline"),
 ]
-# The one-wave farm averaged ~66 verified finds per 19-shard wave (Nov 25 to
-# Dec 22, 18 waves), about 3.5 per shard. Prior worth 2 shards of evidence.
-PRIOR_RECORDS, PRIOR_SHARDS = 7.0, 2.0
+# Per-lane finds per 5-hour shard, measured from the logs of 190 one-wave
+# shards (10 waves, Dec 15 to Dec 21). 8009/210 never ran; it gets the overall
+# mean. Worth PRIOR_SHARDS shards of evidence, so live results take over fast.
+HISTORY = {
+    ("6007.2310", "baseline"): 3.37, ("6007.2310", "half-cutoff"): 3.50,
+    ("8009.2310", "baseline"): 3.26, ("8009.2310", "half-cutoff"): 3.25,
+    ("6007.210", "baseline"): 3.00, ("8009.210", "baseline"): 3.26,
+}
+PRIOR_SHARDS = 3.0
 DECAY = 0.85          # per wave: the table improves, so old evidence counts less
 FLOOR = 1             # every lane keeps at least one shard of exploration
 TIE = Decimal("0.00005")
@@ -119,7 +125,7 @@ def posterior(stats):
     """Decayed Gamma-Poisson posterior per lane: (alpha, beta) in records, shards."""
     runs = sorted({s[0] for s in stats})
     age = {run: len(runs) - 1 - i for i, run in enumerate(runs)}
-    post = {lane: [PRIOR_RECORDS, PRIOR_SHARDS] for lane in LANES}
+    post = {lane: [HISTORY[lane] * PRIOR_SHARDS, PRIOR_SHARDS] for lane in LANES}
     for run, arm, variant, shards, records in stats:
         if (arm, variant) in post:
             w = DECAY ** age[run]
@@ -246,7 +252,7 @@ def markdown(result, means=None):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
-    a = sub.add_parser("plan"); a.add_argument("ledger"); a.add_argument("run_id"); a.add_argument("--shards", type=int, default=19)
+    a = sub.add_parser("plan"); a.add_argument("ledger"); a.add_argument("run_id"); a.add_argument("--shards", type=int, default=16)
     b = sub.add_parser("known"); b.add_argument("ledger"); b.add_argument("pinned"); b.add_argument("out")
     c = sub.add_parser("harvest"); c.add_argument("ledger"); c.add_argument("aggregate"); c.add_argument("manifest")
     c.add_argument("run_id"); c.add_argument("--live"); c.add_argument("--summary")

@@ -1,12 +1,13 @@
 name: Hunter farm
-run-name: "Hunter farm wave · ${{ github.event_name }}"
+run-name: "Hunter farm wave · ${{ github.event_name == 'issue_comment' && 'started by /hunt' || github.event_name }}"
 
 # The proven one-wave engine (~66 verified records per 19-shard, five-hour wave,
 # Nov 25 to Dec 22), run back to back with no person or model launching waves.
 #
-#   off switch:  repository variable HUNTER_FARM. Anything but "on" stops the
-#                watchdog and the self-chaining; a manual dispatch still runs
-#                exactly one wave.
+#   start:       comment "/hunt" on any issue (repo owner only; works from the
+#                GitHub app), or press Run workflow. Each start runs one wave.
+#   autopilot:   repository variable HUNTER_FARM=on chains waves back to back
+#                and turns on the watchdog. Anything else: manual starts only.
 #   results:     the farm-ledger branch (SUBMIT.txt, known.tsv, stats.tsv,
 #                waves.tsv) and each run's summary page.
 #   reservation: each shard owns run_id*1e8 + shard*262144, so every wave
@@ -14,28 +15,40 @@ run-name: "Hunter farm wave · ${{ github.event_name }}"
 on:
   schedule:
     - cron: "41 */2 * * *"   # watchdog: restarts the chain if it ever breaks
+  issue_comment:
+    types: [created]
   workflow_dispatch:
     inputs:
       shards:
         description: "Shards in this wave (6 to 20)"
-        default: "19"
+        default: "16"
       seconds:
         description: "Search seconds per shard (max 18000)"
-        default: "18000"
+        default: "14400"
       chained:
         description: "Set by the previous wave; waits for it to finish"
         default: "false"
+      issue:
+        description: "Issue number to post results to (optional)"
+        default: ""
 
 permissions:
   contents: read
 
 env:
+  WAVE_SHARDS: ${{ inputs.shards || '16' }}
+  WAVE_SECONDS: ${{ inputs.seconds || '14400' }}
+  ISSUE: ${{ github.event.issue.number || inputs.issue || '' }}
   CAMPAIGN_SHA: cee4bd9775e404620180045053fc874416a2bcb0
   PRAETOR_SHA: e51ddcc577bbb2030c75c0b3bbb2ac2ce85c47cd
 
 jobs:
   gate:
     name: One wave at a time
+    # Only "/hunt" from the repository owner starts a wave from a comment.
+    if: >-
+      github.event_name != 'issue_comment' ||
+      (startsWith(github.event.comment.body, '/hunt') && github.event.comment.author_association == 'OWNER')
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     concurrency:
@@ -43,6 +56,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       actions: read
+      issues: write
     outputs:
       go: ${{ steps.check.outputs.go }}
     steps:
@@ -70,6 +84,11 @@ jobs:
           done
           if [ "$busy" != 0 ]; then echo "a wave is already running"; go=false; fi
           echo "go=$go" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = issue_comment ]; then
+            if [ "$go" = true ]; then msg="Wave started: $WAVE_SHARDS shards x $((WAVE_SECONDS / 60)) min. Results land here when it finishes."
+            else msg="Not starting: a wave is already running. Comment /hunt again after it finishes."; fi
+            gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -f body="$msg $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >/dev/null
+          fi
 
   build:
     name: Build, test and freeze the wave
@@ -129,14 +148,12 @@ jobs:
           python3 -u blitz_tests.py --native
       - name: Plan lanes from the ledger and freeze the record table
         id: plan
-        env:
-          SHARDS: ${{ inputs.shards || '19' }}
         run: |
           set -eu
           install -m 0644 .farm/one-wave-overlay/blitz_plan.py blitz_plan.py
           python3 .farm/farm/farm.py known ledger blitz/known-results.tsv blitz/known-results.tsv
           echo "local known results merged: $(wc -l < blitz/known-results.tsv)"
-          python3 .farm/farm/farm.py plan ledger "$GITHUB_RUN_ID" --shards "$SHARDS" > plan.json
+          python3 .farm/farm/farm.py plan ledger "$GITHUB_RUN_ID" --shards "$WAVE_SHARDS" > plan.json
           python3 - <<'EOF'
           import json, blitz_plan
           plan = json.load(open("plan.json"))
@@ -180,7 +197,7 @@ jobs:
           HUNTER_ARM: ${{ matrix.arm }}
           HUNTER_SHARD: ${{ matrix.shard }}
           HUNTER_VARIANT: ${{ matrix.variant }}
-          HUNTER_SECONDS: ${{ inputs.seconds || '18000' }}
+          HUNTER_SECONDS: ${{ env.WAVE_SECONDS }}
         run: exec python3 -u blitz_campaign.py
       - name: Keep every shard, including zero-find shards
         if: always()
@@ -211,6 +228,7 @@ jobs:
     permissions:
       contents: write
       actions: write
+      issues: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -245,11 +263,22 @@ jobs:
             git init -q -b farm-ledger ledger && git -C ledger remote add origin "$url"
           fi
           python3 .farm/farm/farm.py harvest ledger build/aggregate/blitz-aggregate.json \
-            build/runtime/build-manifest.json "$GITHUB_RUN_ID" --summary "$GITHUB_STEP_SUMMARY"
+            build/runtime/build-manifest.json "$GITHUB_RUN_ID" --summary wave-summary.md
+          cat wave-summary.md >> "$GITHUB_STEP_SUMMARY"
           cd ledger
           git add -A
           git commit -q -m "Harvest farm wave $GITHUB_RUN_ID"
           for i in 1 2 3 4; do git push -q origin HEAD:farm-ledger && break; sleep $((i * 10)); done
+      - name: Post results to the issue that started the chain
+        if: env.ISSUE != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          { cat wave-summary.md
+            echo
+            echo "Paste list: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/farm-ledger/SUBMIT.txt"
+            echo "Comment /hunt to start another wave."; } > comment.md
+          gh api "repos/$GITHUB_REPOSITORY/issues/$ISSUE/comments" -F body=@comment.md >/dev/null
       - name: Keep the aggregate
         if: always()
         uses: actions/upload-artifact@v4
@@ -265,5 +294,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/hunter-farm.yml/dispatches" \
-            -f ref=main -f "inputs[chained]=true" \
-            -f "inputs[shards]=${{ inputs.shards || '19' }}" -f "inputs[seconds]=${{ inputs.seconds || '18000' }}"
+            -f ref=main -f "inputs[chained]=true" -f "inputs[issue]=$ISSUE" \
+            -f "inputs[shards]=$WAVE_SHARDS" -f "inputs[seconds]=$WAVE_SECONDS"
