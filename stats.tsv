@@ -1,0 +1,4 @@
+# run	arm	variant	shards	new_records
+170000000001	6007.2310	baseline	1	6
+170000000001	6007.2310	half-cutoff	1	4
+170000000001	8009.210	baseline	1	10
