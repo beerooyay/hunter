@@ -62,6 +62,13 @@ def perf_cores():
     return os.cpu_count() or 1
 
 
+def wave_port(run_id, shard):
+    """A fresh port block per wave. macOS holds a closed port for ~30 s, and the
+    next wave starts seconds after the last, so reusing ports killed shards
+    with "Address already in use"."""
+    return 20000 + (int(run_id) % 5000) * 8 + int(shard)
+
+
 def shard_plan(cores):
     """Split cores into shards of CORES_PER_SHARD; a remainder of 2+ gets its own shard."""
     full, rest = divmod(max(1, cores), CORES_PER_SHARD)
@@ -117,8 +124,24 @@ def ledger_push(ledger, message, change):
         sh(["git", "-C", ledger, "commit", "-q", "-m", message])
         if sh(["git", "-C", ledger, "push", "-q", "origin", "HEAD:farm-ledger"], check=False).returncode == 0:
             return result
+        if push_with_gh(ledger):
+            return result
         time.sleep(5 * (attempt + 1))
     raise RuntimeError("could not push the ledger after 6 tries")
+
+
+def push_with_gh(ledger):
+    """Fallback when git's own credentials fail (for example a locked macOS
+    keychain): push once with the gh CLI's token, without saving it anywhere."""
+    if not shutil.which("gh") or not REPO.startswith("https://github.com/"):
+        return False
+    r = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True)
+    token = r.stdout.strip()
+    if r.returncode or not token:
+        return False
+    url = REPO.replace("https://", f"https://x-access-token:{token}@", 1)
+    return subprocess.run(["git", "-C", str(ledger), "push", "-q", url, "HEAD:farm-ledger"],
+                          capture_output=True).returncode == 0
 
 
 def claim_session(ledger, host):
@@ -174,7 +197,7 @@ def wave(args):
                     HUNTER_ARM=row["arm"], HUNTER_SHARD=str(row["shard"]),
                     HUNTER_VARIANT=row["variant"], HUNTER_CORES=str(cores),
                     HUNTER_SECONDS=str(int(args.hours * 3600)),
-                    HUNTER_PORT=str(18765 + row["shard"]))
+                    HUNTER_PORT=str(wave_port(run_id, row["shard"])))
         log = open(d / "campaign.log", "w")
         cmd = [sys.executable, "-u", "blitz_campaign.py"]
         if platform.system() == "Darwin":
