@@ -61,6 +61,13 @@ class PlanTests(unittest.TestCase):
         self.assertGreater(lo, 51_211_165_993 * 100_000_000 * 3)
         self.assertLess(hi, 2**64)
 
+    def test_wave_ports_differ_between_back_to_back_waves(self):
+        import mac_farm
+        a = {mac_farm.wave_port(170000000007, s) for s in range(8)}
+        b = {mac_farm.wave_port(170000000008, s) for s in range(8)}
+        self.assertFalse(a & b)
+        self.assertTrue(all(1024 < p < 65536 for p in a | b))
+
     def test_old_evidence_decays(self):
         old = [(1, "6007.210", "baseline", 10, 100)] + [(r, "6007.2310", "baseline", 1, 0) for r in range(2, 40)]
         a, b = farm.posterior(old)[("6007.210", "baseline")]
